@@ -1,10 +1,10 @@
 /**
- * 设置页 — 参考图版式:左侧分类导航 · 中部内容卡 · 右侧品牌栏 · 底部「取消/保存设置」
- * 草稿态模型:页内改动只写本地 draft(主题/强调色例外——点选即预览),
- * 「保存设置」才落盘并广播 tz:settings-patched;「取消」回退 draft 并还原预览。
- * 系统级动作(右键菜单注册/默认应用/引擎重检测)是命令不是选项,保持即时执行。
+ * 设置页 — 参考图版式:左侧分类导航 · 中部内容卡 · 右侧品牌栏
+ * 即时保存模型:任何改动立即写盘并广播 tz:settings-patched,页面不再有「保存/取消」。
+ * 菜单勾选属高频改动,注册表重写做 500ms 防抖,避免每点一下都跑几十条 reg。
+ * 系统级动作(右键菜单注册/默认应用/引擎重检测)同样是命令,即时执行。
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { AccentKey, AppAbout, ArchiveFormat, ContextMenuSettings, EngineInfo, Settings, UpdateCheck } from '@shared/types';
 import { useToast } from '../components/ui';
@@ -22,7 +22,7 @@ const CATS = [
   { id: 'compress', label: '解压缩设置', icon: IconArchive, desc: '新建压缩包的默认格式与等级，以及双击压缩包的行为、密码记忆策略。' },
   { id: 'assoc', label: '文件关联', icon: IconLink, desc: '把 TongZip 设为压缩包文件的默认打开程序。' },
   { id: 'context', label: '右键菜单', icon: IconPointer, desc: '接入资源管理器右键菜单，自定义菜单里的命令项。' },
-  { id: 'appearance', label: '外观设置', icon: IconSun, desc: '主题与强调色——点选即时预览，保存后持久生效。' },
+  { id: 'appearance', label: '外观设置', icon: IconSun, desc: '主题与强调色——点选即时生效并保存。' },
   { id: 'advanced', label: '高级设置', icon: IconProperties, desc: '压缩引擎状态与设置存储位置。' },
 ] as const;
 type CatId = typeof CATS[number]['id'] | 'about';
@@ -52,6 +52,7 @@ const LEVELS = [
 /** 右键菜单自定义项(参考 Bandizip):[设置键, 菜单里显示的名称, 补充说明] */
 const CM_EXTRACT: [keyof ContextMenuSettings, string, string][] = [
   ['open', '打开', '浏览压缩包内容'],
+  ['smartExtract', '智能解压', '单个根目录/单文件直接解到当前目录,散文件自动建同名文件夹'],
   ['extractTo', '解压到同名文件夹', '一键解压,自动建目录'],
   ['extractHere', '解压到当前文件夹', '文件直接铺在压缩包所在目录'],
   ['extractDialog', '解压到…', '弹出对话框选择去向'],
@@ -104,7 +105,7 @@ const PREV_BG: Record<'light' | 'dark' | 'auto', string> = {
   auto: 'bg-[linear-gradient(105deg,#f2f1f7_0_46%,#232229_46%_100%)]',
 };
 
-/* —— 预览直写 DOM(不等保存);落盘在「保存设置」时发生 —— */
+/* —— 主题/强调色直接写 DOM 做即时预览,持久化由 patch() 同时完成 —— */
 const applyTheme = (t: Settings['theme']) => {
   const dark = t === 'dark' || (t === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -117,8 +118,8 @@ const applyAccent = (a: AccentKey) => {
 export default function SettingsPage() {
   const toast = useToast();
   const [cat, setCat] = useState<CatId>('general');
-  const [base, setBase] = useState<Settings | null>(null);   // 已落盘快照
-  const [s, setS] = useState<Settings | null>(null);         // 页内草稿
+  const [s, setS] = useState<Settings | null>(null);         // 当前设置(改动即时落盘)
+  const shellTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [shellOn, setShellOn] = useState(false);
   const [engine, setEngine] = useState<EngineInfo | null>(null);
   const [engineErr, setEngineErr] = useState<string | null>(null);
@@ -130,7 +131,7 @@ export default function SettingsPage() {
   useEffect(() => {
     void (async () => {
       const got = await window.tz.getSettings();
-      setBase(got); setS(got);
+      setS(got);
       setShellOn((await window.tz.shellStatus()).installed);
       const r = await window.tz.detectEngine();
       if (r.ok) setEngine(r.data); else setEngineErr(r.message);
@@ -147,48 +148,28 @@ export default function SettingsPage() {
     else if (ev.status !== 'downloading' && ev.status !== 'available') setChecking(false);
   }), []);
 
-  if (!s || !base) return null;
+  /* 离开设置页时别把待执行的注册表重写挂空 */
+  useEffect(() => () => { if (shellTimer.current) clearTimeout(shellTimer.current); }, []);
 
-  /* 逐键比对草稿与落盘快照(键值 JSON 化比较,contextMenu 这类嵌套对象同样适用) */
-  const diffKeys = () => (Object.keys(s) as (keyof Settings)[])
-    .filter((k) => JSON.stringify(s[k]) !== JSON.stringify(base![k]));
-  const dirtyKeys = diffKeys();
-  const dirty = dirtyKeys.length > 0;
+  if (!s) return null;
 
-  /** 草稿改动:只写本地;主题/强调色顺带即时预览 */
+  /** 改动即落盘并广播给 Shell:不再需要点「保存设置」;主题/强调色同时即时预览 */
   const patch = (p: Partial<Settings>) => {
     setS((v) => (v ? { ...v, ...p } : v));
     if (p.theme) applyTheme(p.theme);
     if (p.accent) applyAccent(p.accent);
+    void window.tz.setSettings(p).then(() => {
+      window.dispatchEvent(new CustomEvent('tz:settings-patched', { detail: p }));
+    });
   };
 
-  /** 系统级命令共用的即时落盘(引擎路径等):写穿持久层,但保留页内其他未保存草稿 */
-  const patchNow = async (p: Partial<Settings>) => {
-    const full = await window.tz.setSettings(p);
-    window.dispatchEvent(new CustomEvent('tz:settings-patched', { detail: p }));
-    setBase(full);
-    setS((cur) => (cur ? { ...cur, ...p } : full)); // 该键与 base 对齐,不再算脏;其余草稿改动原样保留
-  };
-
-  const save = async () => {
-    if (!dirty) return;
-    const diff = Object.fromEntries(dirtyKeys.map((k) => [k, s[k]])) as Partial<Settings>;
-    const full = await window.tz.setSettings(diff);
-    /* 广播给 Shell:rememberPassword/dblClickAction 等开关在保存一刻才实时生效 */
-    window.dispatchEvent(new CustomEvent('tz:settings-patched', { detail: diff }));
-    setBase(full); setS(full);
-    /* 菜单项有改动且已集成:按新选项重写一次注册表 */
-    if (diff.contextMenu && shellOn) {
-      const r = await window.tz.shellRefresh();
-      if (!r.ok) toast(r.message, 'err');
-    }
-    toast('设置已保存');
-  };
-
-  const cancel = () => {
-    setS(base);
-    applyTheme(base.theme);
-    applyAccent(base.accent);
+  /** 勾选菜单项 → 即时落盘,注册表重写防抖(一次勾选可能触发几十条 reg) */
+  const queueShellRefresh = () => {
+    if (!shellOn) return;
+    if (shellTimer.current) clearTimeout(shellTimer.current);
+    shellTimer.current = setTimeout(() => {
+      void window.tz.shellRefresh().then((r) => { if (!r.ok) toast(r.message, 'err'); });
+    }, 500);
   };
 
   const toggleShell = async () => {
@@ -198,9 +179,11 @@ export default function SettingsPage() {
     toast(shellOn ? '已移除右键菜单' : '已接入资源管理器右键菜单');
   };
 
-  /** 勾选菜单项 → 只进草稿,保存时统一落盘并重写注册表 */
-  const setCmItem = (k: keyof ContextMenuSettings, v: boolean) =>
-    setS((cur) => (cur ? { ...cur, contextMenu: { ...cur.contextMenu, [k]: v } } : cur));
+  /** 勾选菜单项 → 即时落盘 + 防抖重写注册表 */
+  const setCmItem = (k: keyof ContextMenuSettings, v: boolean) => {
+    patch({ contextMenu: { ...s.contextMenu, [k]: v } });
+    queueShellRefresh();
+  };
 
   const reRegister = async () => {
     const r = await window.tz.shellRefresh();
@@ -318,9 +301,6 @@ export default function SettingsPage() {
           <h2 className="text-[21px] font-bold leading-tight">{title}</h2>
           <p className="mt-[7px] text-[12.5px] leading-[1.6] text-muted-foreground">{desc}</p>
           <div className="mt-[20px] flex max-w-[680px] flex-col gap-[18px]">
-            {!dirty && cat !== 'about' && cat !== 'assoc' && (
-              <p className="text-[11.5px] text-muted-foreground">修改后点右下角「保存设置」生效。</p>
-            )}
 
             {cat === 'general' && (
               <section className={SEC_CARD}>
@@ -486,8 +466,7 @@ export default function SettingsPage() {
                           <Button variant="ghost" size="sm" className="h-[27px] px-[9px] text-xs font-normal" onClick={async () => {
                             const r = await window.tz.pickFiles();
                             if (r.ok && r.data.length) {
-                              /* 引擎路径属系统状态而非偏好,写穿保存,不进草稿 */
-                              await patchNow({ enginePath: r.data[0] });
+                              patch({ enginePath: r.data[0] });
                               const d = await window.tz.detectEngine();
                               if (d.ok) { setEngine(d.data); setEngineErr(null); }
                             }
@@ -596,15 +575,6 @@ export default function SettingsPage() {
           </div>
         </aside>
       </div>
-
-      {/* ———— 底部操作栏:草稿非空才可保存 ———— */}
-      <footer className="flex h-[54px] flex-none items-center gap-2 border-t border-border px-6">
-        {dirty && <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground"><i className="size-[6px] rounded-full bg-primary" />有未保存的修改</span>}
-        <div className="ml-auto flex items-center gap-2">
-          <Button variant="ghost" size="sm" className="h-[30px] px-[14px] text-xs font-normal" disabled={!dirty} onClick={cancel}>取消</Button>
-          <Button size="sm" className="h-[30px] px-[16px] text-xs" disabled={!dirty} onClick={() => void save()}>保存设置</Button>
-        </div>
-      </footer>
     </div>
   );
 }
