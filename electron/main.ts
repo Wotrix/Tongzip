@@ -13,10 +13,11 @@ import type {
   AppAbout, ArchiveFile, CompressJob, ExtractJob, ExtractStart, FolderEntry, IpcResult, LaunchPayload,
   ProgressEvent, ScanProgress, Settings, UpdateCheck,
 } from '../shared/types';
-import { ERR, isArchiveExt } from '../shared/types';
+import { ERR, isArchiveExt, tokenToFormat } from '../shared/types';
 import {
   EngineError, cancelTask, configureGuard, configureTxnJournal, defaultOutputFor, detectEngine, extractConflicts, extractSingleToTemp,
   inferFormat, isArchivePath, listArchive, pauseTask, preflightCompress, assertZipPw, previewEntry, quickExtractDest, recoverStaleTransactions,
+  smartExtractDest,
   runCompress, runDelete, runExtract, runTest, totalSize,
 } from './engine';
 import {
@@ -44,6 +45,10 @@ const taskFeed = new Map<string, ProgressEvent>();
 interface TaskPaths { archive?: string; output?: string; dest?: string }
 const taskPaths = new Map<string, TaskPaths>();
 let pendingPayload: LaunchPayload | null = null;
+/** 直启载荷:只执行任务并弹任务窗,主界面保持隐藏(需要用户决策时才显示) */
+const DIRECT_ARCHIVE_FLAGS = new Set(['--extract', '--smart-extract', '--extract-here']);
+/** 主窗是否已显示过:直启模式下任务窗关闭时据此决定是否退出进程,避免留下看不见的常驻进程 */
+let mainShown = false;
 
 /** 极简 JSON 设置存储(同步读写,存于 userData 目录) */
 const DEFAULTS: Settings = {
@@ -51,11 +56,12 @@ const DEFAULTS: Settings = {
   enginePath: null,
   shellIntegration: false,
   contextMenu: {
-    open: true, extractTo: true, extractHere: true, extractDialog: true, openWith: true,
+    open: true, smartExtract: true, extractTo: true, extractHere: true, extractDialog: true, openWith: true,
     compress7z: true, compressZip: true, compressTarGz: true, compressDialog: true,
   },
   dblClickAction: 'open',
   rememberPassword: false,
+  taskWindowAutoClose: true,
   recentArchives: [],
   accent: 'violet',
   defaultFormat: '7z',
@@ -90,7 +96,13 @@ const store = {
   get raw(): Settings {
     if (!settingsCache) {
       try {
-        settingsCache = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) } as Settings;
+        const raw = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) as Partial<Settings>;
+        /* contextMenu 必须逐键合并:浅合并会让旧配置文件里的整块 contextMenu 覆盖默认值,
+           升级后新增的菜单开关(smartExtract 等)变 undefined → falsy → 右键项不写入 */
+        settingsCache = {
+          ...DEFAULTS, ...raw,
+          contextMenu: { ...DEFAULTS.contextMenu, ...(raw.contextMenu ?? {}) },
+        } as Settings;
       } catch {
         settingsCache = { ...DEFAULTS };
       }
@@ -110,7 +122,7 @@ const store = {
 /* 命令行解析(shell 右键菜单 / 双击关联进入这里)                       */
 /* ------------------------------------------------------------------ */
 
-const OWN_SWITCHES = new Set(['--compress-as', '--compress-dialog', '--extract', '--extract-here', '--extract-dialog', '--open']);
+const OWN_SWITCHES = new Set(['--compress-as', '--compress-dialog', '--extract', '--smart-extract', '--extract-here', '--extract-dialog', '--open']);
 
 function parseArgv(argv: string[]): LaunchPayload | null {
   /* 不能直接 slice:dev 下 second-instance 的 argv 会被 Electron 注入额外开关(--allow-file-access…)
@@ -140,6 +152,11 @@ function parseArgv(argv: string[]): LaunchPayload | null {
   if (compressDialogIdx >= 0) {
     const target = tryPath(args[compressDialogIdx + 1]);
     if (target) return { kind: 'compress', paths: [target] };
+  }
+  const smartIdx = switchOf('smart-extract');
+  if (smartIdx >= 0) {
+    const target = tryPath(args[smartIdx + 1]);
+    if (target) return { kind: 'archive', paths: [target, '--smart-extract'] };
   }
   const extractIdx = switchOf('extract');
   if (extractIdx >= 0) {
@@ -174,7 +191,7 @@ function parseArgv(argv: string[]): LaunchPayload | null {
 /* 窗口                                                                */
 /* ------------------------------------------------------------------ */
 
-function createWindow(): BrowserWindow {
+function createWindow(showOnReady = true): BrowserWindow {
   const w = new BrowserWindow({
     width: 1080,
     height: 700,
@@ -190,9 +207,17 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
+      /* 直启时主窗虽然隐藏,解压/压缩指令仍在它里面执行;Chromium 默认会重度节流隐藏窗口,
+         任务会被拖到几秒后才开始,必须关掉节流 */
+      backgroundThrottling: false,
     },
   });
-  w.once('ready-to-show', () => w.show());
+  /* 直启载荷(右键直接压缩/解压)不亮主窗:只让任务窗出现,避免把用户拽进主界面 */
+  w.once('ready-to-show', () => {
+    if (!showOnReady) return;
+    w.show();
+    mainShown = true;
+  });
   if (DEV_URL) {
     w.loadURL(DEV_URL);
     w.webContents.openDevTools({ mode: 'detach' });
@@ -290,7 +315,21 @@ function openTaskWindow(): void {
     },
   });
   taskWin.once('ready-to-show', () => taskWin?.show());
-  taskWin.on('closed', () => { taskWin = null; });
+  taskWin.on('closed', () => {
+    taskWin = null;
+    /* 直启模式(右键直接压缩/解压)下主窗从未亮过:任务窗一关就没有可见界面了,
+       直接退出进程,避免留下一个用户看不见也关不掉的常驻进程。
+       用 exit 而不是 quit:quit 会再走一遍窗口关闭链(主窗 close 回调里也有 quit),隐藏窗口场景下会互相踩。 */
+    if (!mainShown) {
+      /* 隐藏主窗时直接 exit/quit 会让 Chromium 崩(实测 0xC0000409):
+         先落盘、再把残留的隐藏主窗销毁,由 window-all-closed 走正常退出 */
+      setTimeout(() => {
+        flushSettings();
+        flushTaskHistory();
+        if (win && !win.isDestroyed()) win.destroy();
+      }, 150);
+    }
+  });
   if (DEV_URL) {
     void taskWin.loadURL(`${DEV_URL}${DEV_URL.includes('?') ? '&' : '?'}window=task`);
   } else {
@@ -298,17 +337,76 @@ function openTaskWindow(): void {
   }
 }
 
+/** 菜单结构版本:新增菜单项/改了注册表结构(AppliesTo、直启命令)时 +1,
+ *  启动发现落盘版本落后就重写一次注册表,让老用户升级后无需手动点「重新注册」 */
+const SHELL_MENU_VERSION = 2;
+
+/** 直启载荷:解压三项 + 带格式 token 的压缩(--compress-as)。
+ *  「打开」「压缩选项…」「解压到…」都要界面,不算直启。 */
+function isDirectPayload(p: LaunchPayload | null): boolean {
+  if (!p) return false;
+  if (p.kind === 'compress') return !!p.token;
+  return p.paths.some((x) => DIRECT_ARCHIVE_FLAGS.has(x));
+}
+
+/** 显示主窗:只在需要用户决策时调用(密码、覆盖冲突、错误提示),直启流程默认保持隐藏 */
+function showMainWindow(): void {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  mainShown = true;
+}
+
+/** 右键「压缩为 7z/ZIP/tar.gz」直启:主进程直接建任务,只弹任务窗,不经过压缩对话框 */
+async function runShellCompress(target: string, token: string): Promise<boolean> {
+  const format = tokenToFormat(token);
+  if (!format) return false;
+  await detectEngine(store.get('enginePath') as string | null).catch(() => undefined);
+  const job: CompressJob = {
+    sources: [target],
+    output: defaultOutputFor([target], token),
+    format,
+    level: store.raw.defaultLevel,
+    dict: '16m',
+    solid: 'auto',
+    multiThread: true,
+  };
+  try {
+    preflightCompress(job); // ISS-02:不支持的格式/参数在启动引擎前明确拒绝
+    const r = await runCompress(job, send);
+    taskPaths.set(r.taskId, { output: job.output });
+    backfillTaskPaths(r.taskId, { output: job.output });
+    openTaskWindow();
+    return true;
+  } catch {
+    return false; // 未知 token/预检失败:由调用方退回主界面弹对话框,不静默失败
+  }
+}
+
+function pushToRenderer(p: LaunchPayload): void {
+  /* 页面还没加载完时 send 会丢事件 — 存入 pending 由渲染层启动后拉取 */
+  if (!win || win.isDestroyed() || win.webContents.isLoading()) { pendingPayload = p; return; }
+  win.webContents.send('tz:launch-event', p);
+}
+
 function deliverPayload(p: LaunchPayload | null): void {
   if (!p) return;
-  if (win && !win.isDestroyed()) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-    /* 页面还没加载完时 send 会丢事件 — 存入 pending 由渲染层启动后拉取 */
-    if (win.webContents.isLoading()) { pendingPayload = p; return; }
-    win.webContents.send('tz:launch-event', p);
-  } else {
-    pendingPayload = p;
+  if (isDirectPayload(p)) {
+    /* 压缩:主进程直接开任务;解压:交给渲染层执行,extract IPC 会自行打开任务窗。两者都不亮主窗 */
+    if (p.kind === 'compress' && p.token) {
+      void runShellCompress(p.paths[0], p.token).then((ok) => {
+        if (ok) return;
+        showMainWindow();
+        pushToRenderer(p);
+      });
+      return;
+    }
+    pushToRenderer(p);
+    return;
   }
+  showMainWindow();
+  pushToRenderer(p);
 }
 
 /* ------------------------------------------------------------------ */
@@ -554,11 +652,16 @@ function installIpc(): void {
   });
 
   ipcMain.handle('tz:shell-status', async () => ok({ installed: await shellStatus() }));
-  ipcMain.handle('tz:shell-install', wrap(async () => { await installShell(store.raw.contextMenu); store.set('shellIntegration', true); }));
+  ipcMain.handle('tz:shell-install', wrap(async () => {
+    await installShell(store.raw.contextMenu);
+    store.set('shellIntegration', true);
+    store.set('shellMenuVersion', SHELL_MENU_VERSION);
+  }));
   ipcMain.handle('tz:shell-uninstall', wrap(async () => { await uninstallShell(); store.set('shellIntegration', false); }));
   /* 菜单选项变化/项目路径变更后按当前选项重新注册 */
   ipcMain.handle('tz:shell-refresh', wrap(async () => {
     if (store.raw.shellIntegration) await installShell(store.raw.contextMenu);
+    store.set('shellMenuVersion', SHELL_MENU_VERSION);
   }));
 
   /* 打开 Windows「设置 ▸ 默认应用」(TongZip 条目优先,失败逐级降级) */
@@ -592,6 +695,8 @@ function installIpc(): void {
     w.setAlwaysOnTop(!w.isAlwaysOnTop(), 'floating');
     return w.isAlwaysOnTop();
   });
+  /* 直启流程(右键直接压缩/解压)默认不亮主窗;遇到密码、覆盖冲突、错误提示时由渲染层喊它出来 */
+  ipcMain.handle('tz:win-show-main', () => { showMainWindow(); return true; });
   /* 任务窗口:打开/唤回 + 进行中任务快照(晚开的窗口回放)+ 路径登记(打开位置) */
   ipcMain.handle('tz:task-window-open', () => { openTaskWindow(); return true; });
   ipcMain.handle('tz:task-snapshot', () => [...taskFeed.values()]);
@@ -645,6 +750,8 @@ function installIpc(): void {
   });
   ipcMain.handle('tz:default-output', (_e, sources: string[]) => defaultOutputFor(sources));
   ipcMain.handle('tz:quick-dest', (_e, archive: string) => quickExtractDest(archive));
+  /* 智能解压目标:主进程列目录后判定落点;加密包抛 NEED_PASSWORD 由 UI 索密后重算 */
+  ipcMain.handle('tz:smart-dest', wrap((archive: string, password?: string) => smartExtractDest(archive, password)));
   ipcMain.handle('tz:infer-format', (_e, output: string) => inferFormat(output));
   ipcMain.handle('tz:exists', (_e, p: string) => fs.existsSync(p));
   ipcMain.handle('tz:scan-archives', async (e): Promise<IpcResult<ArchiveFile[]>> => {
@@ -695,7 +802,7 @@ if (isWin && process.argv.includes('--uninstall-shell')) {
     deliverPayload(parseArgv(argv));
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     /* Windows 任务栏按 AppUserModelID 决定图标/分组:不设则回落 electron.exe 默认标(黑环绿点),
      * 我们的窗口 icon.png 再大也不显示。给一个稳定 ID 后,任务栏按钮才用 TongZip 图标。 */
@@ -712,7 +819,10 @@ if (isWin && process.argv.includes('--uninstall-shell')) {
     const theme = store.get('theme') as Settings['theme'];
     nativeTheme.themeSource = theme === 'auto' ? 'system' : theme;
     installIpc();
-    win = createWindow();
+    /* 先解析启动载荷:右键直接压缩/解压时主窗不显示,只弹任务窗 */
+    const initial = parseArgv(process.argv);
+    const direct = isDirectPayload(initial);
+    win = createWindow(!direct);
     /* 自动更新：事件经 tz:update-event 推给渲染层；打包态启动 15s 后静默检查一次 */
     initUpdater(() => win);
     scheduleStartupCheck();
@@ -724,9 +834,18 @@ if (isWin && process.argv.includes('--uninstall-shell')) {
     }
     // 主窗关闭即退出(否则任务窗口残留会让 app 不退)
     win.on('closed', () => { win = null; app.quit(); });
-    deliverPayload(parseArgv(process.argv));
+    /* 升级后菜单结构变了(新增智能解压、压缩菜单加 AppliesTo 排除压缩包、直启命令):
+       按版本号只重写一次,不必让用户手动点「重新注册」 */
+    if (store.raw.shellIntegration && (store.raw.shellMenuVersion ?? 0) < SHELL_MENU_VERSION) {
+      void installShell(store.raw.contextMenu)
+        .then(() => store.set('shellMenuVersion', SHELL_MENU_VERSION))
+        .catch(() => undefined);
+    }
+    /* 直启:先把引擎备好再交付载荷,避免用户右键瞬间被执行链路判成「引擎未就绪」 */
+    if (direct) await detectEngine(store.get('enginePath') as string | null).catch(() => undefined);
+    deliverPayload(initial);
     // 引擎预热(失败不阻塞 UI,渲染层会引导用户处理)
-    void detectEngine(store.get('enginePath') as string | null).catch(() => undefined);
+    if (!direct) void detectEngine(store.get('enginePath') as string | null).catch(() => undefined);
     // 临时目录回收放在首帧之后,不拖慢启动
     setTimeout(gcTempDir, 3000);
 

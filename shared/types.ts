@@ -347,6 +347,8 @@ export interface ContextMenuSettings {
   /* 压缩包菜单 */
   /** 用 TongZip 打开 */
   open: boolean;
+  /** 智能解压:单个根目录/单文件直接解到当前目录,散文件才建同名文件夹 */
+  smartExtract: boolean;
   /** 解压到同名文件夹 */
   extractTo: boolean;
   /** 解压到当前文件夹 */
@@ -370,8 +372,12 @@ export interface Settings {
   shellIntegration: boolean;
   /** 右键菜单自定义项(仅在 shellIntegration 开启时写入注册表) */
   contextMenu: ContextMenuSettings;
+  /** 已写入注册表的菜单结构版本:升级后菜单项/结构变化时,启动只重写一次(缺省=0) */
+  shellMenuVersion?: number;
   dblClickAction: 'open' | 'extractDialog' | 'quickExtract';
   rememberPassword: boolean;
+  /** 任务窗成功后是否自动关闭(默认 true);用户可在任务窗勾选「完成后不要关闭此窗口」长期保留 */
+  taskWindowAutoClose: boolean;
   /** 最近打开的压缩包路径(最新在前,上限 8) */
   recentArchives: string[];
   /** 强调色,默认竹影紫(#5A36DE) */

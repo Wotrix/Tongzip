@@ -41,9 +41,15 @@ interface Ctx { archive: string; info: ArchiveInfo }
 /** 提示条内小按钮(旧 .tbtn.sm:27px / 9px 内边距 / 12px 字) */
 const SB_BTN = 'h-[27px] gap-[7px] rounded-md px-[9px] text-xs font-normal shadow-none [&_svg]:size-[15px]';
 
+/** 直启(右键直接解压/压缩)时主窗是隐藏的:只有要弹密码、覆盖冲突、错误提示时才把它亮出来 */
+const revealMain = () => { void window.tz.showMainWindow(); };
+
 /** 浏览标签:压缩包标签持有 archive/info;文件夹标签(dir)复用同一套标签栏与 TabView 分流;
  * shellOpened=双击/资源管理器「打开方式」进入 → 目录树默认收起为竖条(不写设置,不影响软件内打开) */
 interface Tab extends Ctx { id: string; dir?: string; shellOpened?: boolean }
+
+/** 解压落点策略:same=同名文件夹 / here=压缩包所在目录 / smart=主进程按包内结构判定 */
+type DestMode = 'same' | 'here' | 'smart';
 
 /** Shell 注入给 TabView 的全局能力(对话框/任务/密码复用) */
 interface HostApi {
@@ -56,7 +62,7 @@ interface HostApi {
   confirm(v: { title: string; body: string; onOk: () => void }): void;
   openRename(archive: string): void;
   toggleSidebar(): void;
-  quickExtract(archive: string, intoSameDir?: boolean, entries?: string[], password?: string, totalBytes?: number,
+  quickExtract(archive: string, destMode?: DestMode, entries?: string[], password?: string, totalBytes?: number,
     overwrite?: ExtractJob['overwrite']): Promise<void>;
   pickAndOpen(): Promise<void>;
   /** 主窗:在标签中打开压缩包(文件夹标签内双击条目用) */
@@ -80,7 +86,7 @@ function Shell() {
   const [confirm, setConfirm] = useState<{ title: string; body: string; onOk: () => void } | null>(null);
   const [rename, setRename] = useState<{ archive: string; error?: string | null } | null>(null);
   /* ask 解压预检发现目标同名文件:挂起任务,由模态框让用户决策后按所选模式重发 */
-  const [conflict, setConflict] = useState<{ archive: string; intoSameDir: boolean; entries: string[]; totalBytes?: number; count: number } | null>(null);
+  const [conflict, setConflict] = useState<{ archive: string; destMode: DestMode; entries: string[]; totalBytes?: number; count: number } | null>(null);
   const [engineWarn, setEngineWarn] = useState<string | null>(null);
   const [recents, setRecents] = useState<string[]>([]);
   /* 各浏览标签的搜索词(提升到 Shell:胶囊标签条常驻搜索框与页内搜索框共用同一状态) */
@@ -274,21 +280,42 @@ function Shell() {
 
   /* ---------- 快速解压(entries 为空=全部);overwrite 默认询问,冲突时不启动任务而是弹决策框 ---------- */
   const quickExtract = useCallback(async (
-    archive: string, intoSameDir = false, entries: string[] = [], password?: string, totalBytes?: number,
+    archive: string, destMode: DestMode = 'same', entries: string[] = [], password?: string, totalBytes?: number,
     overwrite: ExtractJob['overwrite'] = 'ask',
   ) => {
-    const dest = intoSameDir
-      ? parentDir(archive).replace(/\//g, '\\')
-      : await window.tz.quickDest(archive);
     const pw2 = password ?? pwCache.current.get(archive);
+    let dest: string;
+    if (destMode === 'here') {
+      dest = parentDir(archive).replace(/\//g, '\\');
+    } else if (destMode === 'smart') {
+      const d = await window.tz.smartDest(archive, pw2);
+      if (d.ok) dest = d.data;
+      else if (d.code === ERR.NEED_PASSWORD) {
+        /* 加密包无法判定结构:先索密再重算落点,避免按猜错的结构决定解到哪 */
+        revealMain();
+        api.askPassword(archive, async (p) => {
+          api.cachePassword(archive, p);
+          await quickExtract(archive, destMode, entries, p, totalBytes, overwrite);
+          return true;
+        });
+        return;
+      } else {
+        /* 损坏/分卷缺失/引擎异常:回落同名文件夹,不阻断既有解压链路 */
+        dest = await window.tz.quickDest(archive);
+      }
+    } else {
+      dest = await window.tz.quickDest(archive);
+    }
     const r = await window.tz.extract({ archive, dest, entries, overwrite, password: pw2 });
     if (!r.ok) {
+      revealMain();
       if (r.code === ERR.ENGINE_MISSING) setEngineWarn(r.message);
       else toast(r.message, 'err');
       return;
     }
     if (r.data.conflicts?.length) {
-      setConflict({ archive, intoSameDir, entries, totalBytes, count: r.data.conflicts.length });
+      revealMain();
+      setConflict({ archive, destMode, entries, totalBytes, count: r.data.conflicts.length });
       return;
     }
     if (!r.data.taskId) return;
@@ -296,12 +323,13 @@ function Shell() {
       if (j.status === 'done') toast(`已解压到 ${dest}`);
       else if (j.status === 'error') {
         if (j.code === ERR.NEED_PASSWORD || j.message?.includes('密码')) {
+          revealMain();
           api.askPassword(archive, async (p) => {
             api.cachePassword(archive, p);
-            await quickExtract(archive, intoSameDir, entries, p, totalBytes, overwrite);
+            await quickExtract(archive, destMode, entries, p, totalBytes, overwrite);
             return true;
           });
-        } else toast(j.message ?? '解压失败', 'err');
+        } else { revealMain(); toast(j.message ?? '解压失败', 'err'); }
       }
     }, { label: basename(archive), path: archive, totalBytes });
     /* 路径登记供任务窗「打开位置」:invoke 返回即写,与 track 注册同时序 */
@@ -316,8 +344,9 @@ function Shell() {
     if (p.kind === 'archive') {
       const archive = real[0];
       if (!archive) return;
-      if (flag === '--auto-extract') await quickExtract(archive, false);
-      else if (flag === '--extract-here') await quickExtract(archive, true);
+      if (flag === '--auto-extract') await quickExtract(archive, 'same');
+      else if (flag === '--smart-extract') await quickExtract(archive, 'smart');
+      else if (flag === '--extract-here') await quickExtract(archive, 'here');
       else if (flag === '--extract-dialog') setExtract({ archive, entries: [] });
       else {
         if (coldStart && !sbTouched.current) setSbHidden(true);
@@ -437,7 +466,7 @@ function Shell() {
   /** 1 个压缩包→弹解压对话框;多个→逐个快速解压到同名文件夹 */
   const extractArchives = (arch: string[]) => {
     if (arch.length === 1) setExtract({ archive: arch[0], entries: [] });
-    else arch.forEach((a) => void quickExtract(a, false));
+    else arch.forEach((a) => void quickExtract(a, 'same'));
   };
   /** 「压缩」卡:选文件;若全是压缩包则自动转解压 */
   const pickSmartCompress = async () => {
@@ -524,7 +553,7 @@ function Shell() {
     confirm: (v) => setConfirm(v),
     openRename: (a) => setRename({ archive: a }),
     toggleSidebar,
-    quickExtract: (a, d, e, p, tb, ov) => quickExtract(a, d ?? false, e ?? [], p, tb, ov),
+    quickExtract: (a, d, e, p, tb, ov) => quickExtract(a, d ?? 'same', e ?? [], p, tb, ov),
     pickAndOpen,
     openInTab,
     registerReload: (fn) => { reloadRef.current = fn; },
@@ -662,9 +691,9 @@ function Shell() {
           </p>
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="outline" size="sm" onClick={() => setConflict(null)}>取消</Button>
-            <Button variant="outline" size="sm" onClick={() => { const c = conflict; setConflict(null); void quickExtract(c.archive, c.intoSameDir, c.entries, undefined, c.totalBytes, 'skip'); }}>跳过已有</Button>
-            <Button variant="outline" size="sm" onClick={() => { const c = conflict; setConflict(null); void quickExtract(c.archive, c.intoSameDir, c.entries, undefined, c.totalBytes, 'rename'); }}>自动重命名</Button>
-            <Button variant="destructive" size="sm" onClick={() => { const c = conflict; setConflict(null); void quickExtract(c.archive, c.intoSameDir, c.entries, undefined, c.totalBytes, 'overwrite'); }}>全部覆盖</Button>
+            <Button variant="outline" size="sm" onClick={() => { const c = conflict; setConflict(null); void quickExtract(c.archive, c.destMode, c.entries, undefined, c.totalBytes, 'skip'); }}>跳过已有</Button>
+            <Button variant="outline" size="sm" onClick={() => { const c = conflict; setConflict(null); void quickExtract(c.archive, c.destMode, c.entries, undefined, c.totalBytes, 'rename'); }}>自动重命名</Button>
+            <Button variant="destructive" size="sm" onClick={() => { const c = conflict; setConflict(null); void quickExtract(c.archive, c.destMode, c.entries, undefined, c.totalBytes, 'overwrite'); }}>全部覆盖</Button>
           </div>
         </Modal>
       )}
@@ -720,7 +749,7 @@ function TabView({ tab, active, host, sbHidden, query, onQuery }: {
       host.openCompress({ sources: r.data, appendTo: archive });
     },
     onExtract: (entries: string[]) => host.openExtract({ archive, entries, totalBytes: info.physSize }),
-    onExtractHere: (entries: string[]) => void host.quickExtract(archive, false, entries, undefined, info.physSize),
+    onExtractHere: (entries: string[]) => void host.quickExtract(archive, 'same', entries, undefined, info.physSize),
     onTest: async () => {
       const r = await window.tz.test(archive, host.lastPassword(archive));
       if (!r.ok) { toast(r.message, 'err'); return; }

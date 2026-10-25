@@ -76,6 +76,8 @@ const api = {
   winClose: () => ipcRenderer.invoke('tz:win-close'),
   /** 切换本窗口置顶,回读切换后的真实状态 */
   winPin: (): Promise<boolean> => ipcRenderer.invoke('tz:win-pin'),
+  /** 直启流程需要用户决策(密码/冲突/错误提示)时把主窗亮出来 */
+  showMainWindow: (): Promise<boolean> => ipcRenderer.invoke('tz:win-show-main'),
 
   /* 任务窗口:压缩启动时打开/唤回;晚开窗口用快照回放进行中任务 */
   taskWindowOpen: (): Promise<boolean> => ipcRenderer.invoke('tz:task-window-open'),
@@ -136,6 +138,9 @@ const api = {
   /* 辅助桥接 */
   defaultOutput: (sources: string[]): Promise<string> => ipcRenderer.invoke('tz:default-output', sources),
   quickDest: (archive: string): Promise<string> => ipcRenderer.invoke('tz:quick-dest', archive),
+  /** 智能解压目标:主进程列目录判断包内结构后返回落点(加密包返回 NEED_PASSWORD) */
+  smartDest: (archive: string, password?: string): Promise<IpcResult<string>> =>
+    ipcRenderer.invoke('tz:smart-dest', archive, password),
   inferFormat: (output: string): Promise<string> => ipcRenderer.invoke('tz:infer-format', output),
   exists: (p: string): Promise<boolean> => ipcRenderer.invoke('tz:exists', p),
   onThemeChanged: (fn: (dark: boolean) => void): Unsub => {

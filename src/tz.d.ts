@@ -45,6 +45,8 @@ declare global {
       winClose(): void;
       /** 切换本窗口置顶,回传切换后的状态 */
       winPin(): Promise<boolean>;
+      /** 直启流程需要用户决策(密码/冲突/错误提示)时显示主窗 */
+      showMainWindow(): Promise<boolean>;
       taskWindowOpen(): Promise<boolean>;
       taskSnapshot(): Promise<ProgressEvent[]>;
       taskPaths(): Promise<Record<string, { archive?: string; output?: string; dest?: string }>>;
@@ -66,6 +68,8 @@ declare global {
       pathForFile(file: File): string;
       defaultOutput(sources: string[]): Promise<string>;
       quickDest(archive: string): Promise<string>;
+      /** 智能解压目标(主进程列目录判定):单个根目录/单文件→所在目录,散文件→同名文件夹 */
+      smartDest(archive: string, password?: string): Promise<IpcResult<string>>;
       inferFormat(output: string): Promise<string>;
       exists(p: string): Promise<boolean>;
       onThemeChanged(fn: (dark: boolean) => void): () => void;

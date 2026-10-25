@@ -3,7 +3,7 @@
  *
  * 菜单项由用户在设置页自行勾选(参考 Bandizip 的自定义菜单):
  *   文件/文件夹 ▸ TongZip   压缩为 7z | ZIP | tar.gz | 压缩选项…
- *   压缩包      ▸ TongZip   打开 | 解压到同名文件夹 | 解压到当前文件夹 | 解压到…
+ *   压缩包      ▸ TongZip   打开 | 智能解压 | 解压到同名文件夹 | 解压到当前文件夹 | 解压到…
  *   关联        压缩包扩展名的 OpenWithProgids + shell\open(消除「没有关联应用」报错)
  *
  * 幂等策略: 每次安装先清空旧键再按当前选项重写,项目路径变化后可直接「重新注册」。
@@ -95,12 +95,22 @@ function compressItems(o: ContextMenuSettings): ItemDef[] {
 function extractItems(o: ContextMenuSettings): ItemDef[] {
   const all: [keyof ContextMenuSettings, ItemDef][] = [
     ['open', { key: 'Open', label: '打开', args: '--open "%1"' }],
+    ['smartExtract', { key: 'SmartExtract', label: '智能解压', args: '--smart-extract "%1"' }],
     ['extractTo', { key: 'ExtractTo', label: '解压到同名文件夹', args: '--extract "%1"' }],
     ['extractHere', { key: 'ExtractHere', label: '解压到当前文件夹', args: '--extract-here "%1"' }],
     ['extractDialog', { key: 'ExtractDialog', label: '解压到…', args: '--extract-dialog "%1"' }],
   ];
   return all.filter(([k]) => o[k]).map(([, v]) => v);
 }
+
+/**
+ * 压缩菜单只在「普通文件 / 文件夹」上出现:压缩包交给解压菜单。
+ * Explorer 对 .7z 这类文件会同时命中 `*` 与 `.7z` 两个类,不排除的话压缩包右键会混进压缩项。
+ * AppliesTo 是 AQS 表达式;值写坏时系统会忽略该值(退回显示原菜单),不会把菜单彻底弄丢。
+ */
+const NOT_ARCHIVE_APPLIES_TO = ARCHIVE_EXTS
+  .map((e) => `NOT System.FileName:~"*.${e}"`)
+  .join(' AND ');
 
 /**
  * 在 shell\TongZip 下写一组真实子菜单项(Bandizip 式二级上下文菜单)。
@@ -115,11 +125,12 @@ function extractItems(o: ContextMenuSettings): ItemDef[] {
  * 子动词只写 MUIVerb + command(与 hash 同形);不写 ExtendedCommandLine/MultipleExtensions,
  *   这两个值在 Win11 26H1 下会让级联项被当作叶子处理。items 为空则整个不建。
  */
-async function writeMenu(base: string, items: ItemDef[], cmd0: string): Promise<void> {
+async function writeMenu(base: string, items: ItemDef[], cmd0: string, appliesTo?: string): Promise<void> {
   if (!items.length) return;
   await reg('add', base, '/v', 'MUIVerb', '/d', 'TongZip', '/f');
   await reg('add', base, '/v', 'Icon', '/d', appIcon(), '/f');
   await reg('add', base, '/v', 'SubCommands', '/t', 'REG_SZ', '/d', '', '/f');
+  if (appliesTo) await reg('add', base, '/v', 'AppliesTo', '/d', appliesTo, '/f');
   for (const i of items) {
     const dir = `${base}\\shell\\${i.key}`;
     await reg('add', dir, '/v', 'MUIVerb', '/d', i.label, '/f');
@@ -142,10 +153,10 @@ export async function installShell(o: ContextMenuSettings): Promise<void> {
   await uninstallShell(true); // 先清旧键,保证幂等与路径刷新;保留默认应用登记(刷新菜单不该抹掉它)
   const cmd0 = launcher();
 
-  /* 文件/文件夹上的压缩菜单 */
+  /* 文件/文件夹上的压缩菜单;`*` 用 AppliesTo 排除压缩包扩展名,压缩包只留解压菜单 */
   const cItems = compressItems(o);
   for (const t of ['*', 'Directory']) {
-    await writeMenu(`${ROOT}\\${t}\\shell\\TongZip`, cItems, cmd0);
+    await writeMenu(`${ROOT}\\${t}\\shell\\TongZip`, cItems, cmd0, t === '*' ? NOT_ARCHIVE_APPLIES_TO : undefined);
   }
 
   /* 压缩包扩展名上的解压菜单 */

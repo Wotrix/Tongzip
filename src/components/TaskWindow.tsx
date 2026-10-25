@@ -10,6 +10,7 @@ import {
   IconArchive, IconClock, IconClose, IconFile, IconFolderOpen,
   IconMax, IconMin, IconReveal,
 } from './icons';
+import { Checkbox } from './ui/checkbox';
 import { basename } from '../lib/format';
 import { cn } from '@/lib/utils';
 
@@ -40,6 +41,9 @@ export default function TaskWindow() {
   const [jobs, setJobs] = useState<ProgressEvent[]>([]);
   const [paths, setPaths] = useState<Record<string, { archive?: string; output?: string; dest?: string }>>({});
   const [finishedAt, setFinishedAt] = useState<number | null>(null);
+  /* 完成后自动关闭:默认开;勾选「完成后不要关闭此窗口」会写回设置,后续任务同样保留窗口 */
+  const [autoClose, setAutoClose] = useState(true);
+  const [countdown, setCountdown] = useState(2400);
   const startedAt = useRef(new Map<string, number>());
   const [, setTick] = useState(0);
 
@@ -85,6 +89,20 @@ export default function TaskWindow() {
 
   /* 路径登记可能晚于首事件:每次任务落定补拉 */
   useEffect(() => { if (jobs.length) void window.tz.taskPaths().then(setPaths); }, [jobs.length, allDone]);
+
+  /* 读取自动关闭偏好(任务窗可能在任意时刻被打开,以设置为准) */
+  useEffect(() => { void window.tz.getSettings().then((s) => setAutoClose(s.taskWindowAutoClose !== false)); }, []);
+
+  /* 全部成功且自动关闭开启 → 2.4s 倒计时;失败/取消保留窗口不关闭 */
+  useEffect(() => {
+    if (!allDone || !autoClose) { setCountdown(2400); return; }
+    setCountdown(2400);
+    const t = setInterval(() => setCountdown((c) => Math.max(0, c - 100)), 100);
+    return () => clearInterval(t);
+  }, [allDone, autoClose]);
+  useEffect(() => {
+    if (allDone && autoClose && countdown === 0) window.tz.winClose();
+  }, [countdown, allDone, autoClose]);
 
   const focus = running[0] ?? jobs[jobs.length - 1];
   const kind = focus?.kind ?? 'compress';
@@ -165,17 +183,16 @@ export default function TaskWindow() {
           {/* 通长进度条 + 百分比 */}
           <div className="mt-7 flex items-center gap-4">
             <div className="relative h-[10px] flex-1 overflow-hidden rounded-full bg-secondary">
+              {/* 只按真实百分比从左到右推进:没有百分比时保持空条,不做来回滑动的伪进度 */}
               <i
                 className={cn(
-                  'relative block h-full overflow-hidden rounded-full transition-[width,background-color] duration-300 ease-out',
+                  'relative block h-full overflow-hidden rounded-full transition-[width,background-color] duration-200 ease-out',
                   phase === 'ok' ? 'bg-emerald-500'
                     : phase === 'bad' ? 'bg-destructive'
                       : 'bg-[linear-gradient(90deg,var(--accent-hover),var(--accent))]',
-                  indet && 'w-[32%] animate-[tw-indet_1.2s_ease-in-out_infinite]',
                 )}
-                style={indet ? undefined : { width: `${pct}%` }}
+                style={{ width: `${pct}%` }}
               >
-                {phase === 'run' && !indet && <i className="tw-shimmer absolute inset-0" />}
                 {phase === 'ok' && <i className="tw-sweep-once absolute inset-y-0 w-1/3 bg-white/60" />}
               </i>
             </div>
@@ -206,9 +223,9 @@ export default function TaskWindow() {
         </div>
       </div>
 
-      {/* 完成后底部:打开文件夹 / 打开文件位置 / 完成 */}
+      {/* 完成后底部:打开文件夹 / 打开文件位置 / 完成后不关闭 / 完成 */}
       {allSettled && (
-        <footer className="flex h-[64px] shrink-0 items-center gap-1.5 border-t border-border/70 px-5">
+        <footer className="flex h-[64px] shrink-0 items-center gap-2 border-t border-border/70 px-5">
           <button className="grid size-9 place-items-center rounded-lg border border-border/80 bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-[var(--bg-active)] disabled:cursor-default disabled:opacity-40"
             title="打开文件夹" disabled={!folderPath} onClick={() => folderPath && void window.tz.openPath(folderPath)}>
             <IconFolderOpen className="size-[17px]" />
@@ -217,12 +234,28 @@ export default function TaskWindow() {
             title="打开文件位置" disabled={!filePath} onClick={() => filePath && void window.tz.revealInExplorer(filePath)}>
             <IconReveal className="size-[17px]" />
           </button>
-          <button className={cn(
-            'ml-auto inline-flex h-9 items-center rounded-lg px-4 text-[12.5px] font-medium text-white transition-colors active:scale-[.98]',
-            failed ? 'bg-destructive hover:bg-destructive/90' : 'bg-primary hover:bg-primary/90',
-          )} onClick={() => window.tz.winClose()}>
-            {failed ? '关闭' : '完成'}
-          </button>
+          {/* 取消自动关闭并写回设置:之后所有任务都在完成后保留窗口(取消勾选即恢复自动关闭) */}
+          <label className="ml-2 flex cursor-pointer select-none items-center gap-2 text-[12px] text-muted-foreground transition-colors hover:text-foreground">
+            <Checkbox checked={!autoClose} onCheckedChange={(v) => {
+              const keep = v === true;
+              setAutoClose(!keep);
+              void window.tz.setSettings({ taskWindowAutoClose: !keep });
+            }} />
+            完成后不要关闭此窗口
+          </label>
+          <div className="ml-auto flex items-center gap-3">
+            {allDone && autoClose && (
+              <span className="text-[12px] tabular-nums text-muted-foreground">
+                {Math.max(1, Math.round(countdown / 1000))} 秒后自动关闭
+              </span>
+            )}
+            <button className={cn(
+              'inline-flex h-9 items-center rounded-lg px-4 text-[12.5px] font-medium text-white transition-colors active:scale-[.98]',
+              failed ? 'bg-destructive hover:bg-destructive/90' : 'bg-primary hover:bg-primary/90',
+            )} onClick={() => window.tz.winClose()}>
+              {failed ? '关闭' : '完成'}
+            </button>
+          </div>
         </footer>
       )}
     </div>

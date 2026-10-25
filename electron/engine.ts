@@ -137,7 +137,9 @@ function runStep(
   return new Promise((resolve, reject) => {
     let proc: ChildProcess;
     try {
-      proc = spawn(engineExe(), args, { windowsHide: true });
+      /* -bsp1:让引擎把「 45% 12 - 文件名」这类进度行写进 stdout(默认只画控制台);
+         缺了它 percent 永远是 -1,任务窗只能一直显示不确定状态 */
+      proc = spawn(engineExe(), [args[0], '-bsp1', ...args.slice(1)], { windowsHide: true });
     } catch (e) { reject(e); return; }
     /* 必须立即关闭 stdin:加密包缺密码时引擎会打"Enter password"并阻塞等输入;
        管道常开=任务永挂,关闭(EOF)则引擎以空密码继续→快速失败(实测 255/2) */
@@ -154,17 +156,24 @@ function runStep(
     proc.stdout?.on('data', (chunk: Buffer) => {
       outChunks.push(chunk);
       pending = Buffer.concat([pending, chunk]);
-      let idx: number;
-      while ((idx = pending.indexOf(0x0a)) >= 0) {
+      /* 进度行用 CR 原地刷新、行内还会夹 \b 回退,只按 \n 切分会把整段进度攒在缓冲区里,
+         任务窗直到结束都拿不到百分比 —— 这里按 CR/LF 两种断行切分,并对 \b 做清洗 */
+      for (;;) {
+        const idx = pending.findIndex((b) => b === 0x0a || b === 0x0d);
+        if (idx < 0) break;
         const lineBuf = pending.subarray(0, idx);
         pending = pending.subarray(idx + 1);
+        if (!lineBuf.length) continue; // \r\n 的空半边
         const line = decodeEngineOutput(lineBuf).replace(/\r$/, '');
-        const t = line.trim();
+        const t = line.replace(/\u0008/g, '').trim();
         const pm = t.match(/^(\d{1,3})%/);
         if (pm) {
           percent = Math.min(100, parseInt(pm[1], 10));
+          /* 形如 " 45% 12 - 文件名" / " 45% 12":去掉序号,别把 "12 - " 当文件名 */
           const rest = t.slice(pm[0].length).trim();
-          if (rest) currentFile = rest;
+          const nm = rest.match(/^\d+\s*(?:-\s*)?(.*)$/);
+          const name = (nm ? nm[1] : rest).trim();
+          if (name) currentFile = name;
         }
         onProgress({ taskId, kind, percent, file: currentFile, log: line, status: 'running' });
       }
@@ -1410,6 +1419,33 @@ export function defaultOutputFor(sources: string[], ext = '.7z'): string {
   let i = 2;
   while (fs.existsSync(p)) p = path.join(dir, `${base} (${i++})${ext}`);
   return p;
+}
+
+/** 智能解压判断时忽略的顶层噪声(只影响目标目录决策,不影响实际解压内容) */
+const SMART_IGNORE = new Set(['__MACOSX', '.DS_STORE', 'THUMBS.DB', 'DESKTOP.INI']);
+
+/**
+ * 智能解压目标:先列目录判断包内顶层结构再决定落点。
+ * - 有效顶层项 1 个(根目录或单文件) → 解到压缩包所在目录,消除 a/a 双层套娃
+ * - 有效顶层项 ≥2(散文件) → 建同名文件夹,避免文件铺满桌面
+ * - 空包/列目录失败 → 回落同名文件夹;加密包把 NEED_PASSWORD 上抛给 UI 索密后重算
+ */
+export async function smartExtractDest(archive: string, password?: string): Promise<string> {
+  try {
+    const info = await listArchive(archive, password);
+    const roots = new Set<string>();
+    for (const e of info.entries) {
+      const seg = e.path.replace(/\\/g, '/').split('/').filter((s) => s && s !== '.' && s !== '..')[0];
+      if (!seg || SMART_IGNORE.has(seg.toUpperCase())) continue;
+      roots.add(seg);
+      if (roots.size > 1) break; // 已是散文件结构,无需继续统计
+    }
+    if (roots.size === 1) return path.dirname(archive);
+  } catch (err) {
+    if (err instanceof EngineError && err.code === ERR.NEED_PASSWORD) throw err;
+    /* 损坏/分卷缺失/引擎异常:按现有语义回落同名文件夹,不新增失败面 */
+  }
+  return quickExtractDest(archive);
 }
 
 /** 快速解压的目录名 */
