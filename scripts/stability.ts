@@ -1,7 +1,7 @@
 /**
  * 交付物五：稳定性长跑(npm run stability)— 独立长时运行,不进 CI 门禁。
  * - STAB-01 大文件往返:约 4GB 半熵文件(磁盘余量不足自动降档并如实登记)单任务
- *   压缩/解压往返;期间每 2s 采样 TongZip.exe 与 7za.exe 工作集(RSS 曲线),
+ *   压缩/解压往返;期间每 2s 采样 TongZip.exe 与引擎(TongZipEngine.exe/7za.exe)工作集(RSS 曲线),
  *   断言峰值不设"内存失控"红线之内且往返文件 sha256 一致。
  * - STAB-02 长时间多任务:混合队列(压缩 zip/7z/tar.gz、解压、测试、删除副本)经
  *   真实任务通道连跑 + 一次并发突发;断言全程无崩溃、终态全 done、任务历史与实际产物一致。
@@ -23,7 +23,22 @@ import {
 import { checkFreeSpace } from '../electron/engine';
 
 const APP_EXE = path.resolve('release/win-unpacked/TongZip.exe');
-const ENGINE = path.resolve('release/win-unpacked/resources/engine/7za.exe');
+/* 产品主引擎(TongZipEngine 25.01)优先;缺失才回落 7za 21.07 */
+const ENGINE = (() => {
+  for (const p of [
+    'release/win-unpacked/resources/engine/TongZipEngine.exe',
+    'engine/TongZipEngine.exe',
+    'release/win-unpacked/resources/engine/7za.exe',
+    'engine/7za.exe',
+  ]) {
+    const u = path.resolve(p);
+    if (fs.existsSync(u)) return u;
+  }
+  return path.resolve('engine/7za.exe');
+})();
+/** 引擎进程名:主引擎与兜底都要认(只认 7za.exe 会把改名后的引擎 RSS 采样全记成 0) */
+const ENGINE_NAMES = ['TongZipEngine.exe', '7za.exe'];
+const isEngineName = (n: string) => ENGINE_NAMES.some((e) => e.toLowerCase() === n.toLowerCase());
 
 interface Finding { id: string; item: string; expect: string; actual: string; verdict: 'ok' | 'mismatch' | 'note' | 'pending-real' | 'citation'; detail: string }
 const findings: Finding[] = [];
@@ -50,7 +65,9 @@ function tasklistRows(): RssRow[] {
   }
   return rows;
 }
-const pidsOf = (name: string) => new Set(tasklistRows().filter((r) => r.name === name).map((r) => r.pid));
+const pidsOf = (names: readonly string[]) => new Set(tasklistRows()
+  .filter((r) => names.some((n) => n.toLowerCase() === r.name.toLowerCase()))
+  .map((r) => r.pid));
 interface RssSample { t: number; appMb: number; engineMb: number }
 class RssWatch {
   samples: RssSample[] = [];
@@ -61,7 +78,7 @@ class RssWatch {
     const tick = () => {
       const rows = tasklistRows();
       const app = rows.filter((r) => r.pid === this.appPid).reduce((s, r) => s + r.mb, 0);
-      const engine = rows.filter((r) => r.name === '7za.exe' && !this.engineBase.has(r.pid)).reduce((s, r) => s + r.mb, 0);
+      const engine = rows.filter((r) => isEngineName(r.name) && !this.engineBase.has(r.pid)).reduce((s, r) => s + r.mb, 0);
       this.samples.push({ t: Date.now(), appMb: app, engineMb: engine });
     };
     tick();
@@ -146,7 +163,7 @@ async function main(): Promise<void> {
   const bigArc = path.join(WORK, 'big.7z');
   const bigOut = path.join(WORK, 'big-out');
   fs.mkdirSync(bigOut, { recursive: true });
-  const watch = new RssWatch(app.proc.pid, pidsOf('7za.exe'));
+  const watch = new RssWatch(app.proc.pid, pidsOf(ENGINE_NAMES));
   watch.start(1000);
   const rc = await runIpcTask(app, `window.tz.compress({sources:[${q(bigFile)}],output:${q(bigArc)},format:'7z',level:1,dict:'16m',solid:'on',multiThread:true})`, 25 * 60_000);
   const rx = rc.status === 'done'
@@ -171,7 +188,7 @@ async function main(): Promise<void> {
   const smallFile = path.join(WORK, 'small.bin');
   makeLowEntropy(smallFile, 512);
   const smallArc = path.join(WORK, 'small.7z');
-  const watch2 = new RssWatch(app.proc.pid, pidsOf('7za.exe'));
+  const watch2 = new RssWatch(app.proc.pid, pidsOf(ENGINE_NAMES));
   watch2.start(1000);
   const rc2 = await runIpcTask(app, `window.tz.compress({sources:[${q(smallFile)}],output:${q(smallArc)},format:'7z',level:1,dict:'16m',solid:'on',multiThread:true})`, 10 * 60_000);
   watch2.stop();

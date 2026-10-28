@@ -9,6 +9,10 @@ scripts/make-assets.ps1
 _ref_nanazip/
 *.log
 
+# 原始 7-Zip 25.01 可执行文件:仅用于生成品牌化 engine/TongZipEngine.exe 的材料,
+# 产品与仓库只保留 TongZipEngine.exe + 7z.dll + 兜底 7za.exe
+engine/7z.exe
+
 # 根目录调试产物:CDP 探针脚本、运行截图、临时压缩包一律不入库
 /tzm*
 /_nav.mjs

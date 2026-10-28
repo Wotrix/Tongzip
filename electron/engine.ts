@@ -18,6 +18,7 @@ import type {
   CompressJob,
   EngineInfo,
   EntryPreview,
+  ExtractConflict,
   ExtractJob,
   GuardLimits,
   JobKind,
@@ -42,7 +43,9 @@ let cachedEngine: Located | null = null;
 function engineCandidates(): Located[] {
   const list: Located[] = [];
   const res = process.resourcesPath ?? path.join(__dirname, '..', '..',);
-  const names = ['7z.exe', '7za.exe'];
+  /* TongZipEngine.exe = 基于 7-Zip 25.01 的完整引擎(改名+版本资源定制,代码未改);
+     7z.exe / 7za.exe 保留为兼容旧安装与兜底 */
+  const names = ['TongZipEngine.exe', '7z.exe', '7za.exe'];
   for (const n of names) {
     list.push({ exe: path.join(res, 'engine', n), source: 'bundled' });
     list.push({ exe: path.join(res, 'app.asar.unpacked', 'engine', n), source: 'bundled' });
@@ -103,6 +106,78 @@ function engineExe(): string {
 }
 
 /* ------------------------------------------------------------------ */
+/* 完整引擎(支持 rar/iso/zst/wim 等 7za 精简版解不了的格式)            */
+/* ------------------------------------------------------------------ */
+
+/** 只有完整版 7-Zip(7z.exe + 7z.dll)或 NanaZip 这类完整分支才能解压的扩展名 */
+const FULL_ONLY_EXTS = new Set(['rar', 'iso', 'zst', 'wim', 'swm', 'esd']);
+/** 完整引擎候选:随包自带的 7z.exe > 用户手动指定 > 系统 7-Zip > 商店版 NanaZip 控制台 > PATH */
+function fullEngineCandidates(): string[] {
+  const out: string[] = [];
+  /* 优先用随包携带的完整引擎(把 TongZipEngine.exe + 7z.dll 放进 engine/ 即生效) */
+  const res = process.resourcesPath ?? path.join(__dirname, '..', '..');
+  out.push(path.join(res, 'engine', 'TongZipEngine.exe'));
+  out.push(path.join(res, 'app.asar.unpacked', 'engine', 'TongZipEngine.exe'));
+  out.push(path.join(__dirname, '..', 'engine', 'TongZipEngine.exe'));
+  out.push(path.join(process.cwd(), 'engine', 'TongZipEngine.exe'));
+  out.push(path.join(res, 'engine', '7z.exe'));
+  out.push(path.join(res, 'app.asar.unpacked', 'engine', '7z.exe'));
+  out.push(path.join(__dirname, '..', 'engine', '7z.exe'));
+  out.push(path.join(process.cwd(), 'engine', '7z.exe'));
+  if (cachedEngine && cachedEngine.source === 'manual') out.push(cachedEngine.exe);
+  const pf = process.env['ProgramFiles'] ?? 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
+  out.push(path.join(pf, '7-Zip', '7z.exe'));
+  out.push(path.join(pf86, '7-Zip', '7z.exe'));
+  /* NanaZip 商店版:安装目录里带完整编解码器,Console 与 7z 命令行同形 */
+  try {
+    const seen = new Set<string>();
+    for (const root of [pf, pf86]) {
+      const wa = path.join(root, 'WindowsApps');
+      for (const d of fs.readdirSync(wa)) {
+        if (!/^40174MouriNaruto\.NanaZip_/i.test(d) || seen.has(d)) continue;
+        seen.add(d);
+        const exe = path.join(wa, d, 'NanaZip.Universal.Console.exe');
+        if (fs.existsSync(exe)) out.push(exe);
+      }
+    }
+  } catch { /* 无权限读 WindowsApps */ }
+  out.push('7z.exe');
+  return out;
+}
+
+let cachedFullExe: string | null | undefined; // undefined=未探测; null=确认没有
+
+async function fullEngineExe(): Promise<string> {
+  if (cachedFullExe !== undefined) {
+    if (!cachedFullExe) throw new EngineError(ERR.ENGINE_MISSING, '该格式需要完整版 7-Zip 引擎:请安装 7-Zip,或在设置里手动指定 7z.exe。');
+    return cachedFullExe;
+  }
+  for (const c of fullEngineCandidates()) {
+    if (c.includes(path.sep) && !fs.existsSync(c)) continue;
+    try {
+      await probe(c);
+      cachedFullExe = c;
+      return c;
+    } catch { /* 下一个候选 */ }
+  }
+  cachedFullExe = null;
+  throw new EngineError(ERR.ENGINE_MISSING, '该格式需要完整版 7-Zip 引擎:请安装 7-Zip,或在设置里手动指定 7z.exe。');
+}
+
+/** 按归档类型挑引擎:rar/iso 等走完整引擎,其余仍用自带的 7za(行为已验证) */
+export async function engineFor(archive: string): Promise<string> {
+  const ext = path.extname(archive).slice(1).toLowerCase();
+  if (FULL_ONLY_EXTS.has(ext)) return fullEngineExe();
+  return engineExe();
+}
+
+/** 供设置页展示:解 rar/iso 等格式时实际会用的完整引擎(没有则 path=null) */
+export async function fullEngineInfo(): Promise<{ path: string | null }> {
+  try { return { path: await fullEngineExe() }; } catch { return { path: null }; }
+}
+
+/* ------------------------------------------------------------------ */
 /* 进程运行器 + 任务表                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -133,13 +208,14 @@ function runStep(
   kind: JobKind,
   args: string[],
   onProgress: ProgressFn,
+  exe: string,
 ): Promise<{ code: number; stdout: string }> {
   return new Promise((resolve, reject) => {
     let proc: ChildProcess;
     try {
       /* -bsp1:让引擎把「 45% 12 - 文件名」这类进度行写进 stdout(默认只画控制台);
          缺了它 percent 永远是 -1,任务窗只能一直显示不确定状态 */
-      proc = spawn(engineExe(), [args[0], '-bsp1', ...args.slice(1)], { windowsHide: true });
+      proc = spawn(exe, [args[0], '-bsp1', ...args.slice(1)], { windowsHide: true });
     } catch (e) { reject(e); return; }
     /* 必须立即关闭 stdin:加密包缺密码时引擎会打"Enter password"并阻塞等输入;
        管道常开=任务永挂,关闭(EOF)则引擎以空密码继续→快速失败(实测 255/2) */
@@ -280,6 +356,18 @@ function interpretFailure(code: number, stdout: string): { message: string; need
   if (lower.includes('missing volume') || lower.includes('cannot open the file as archive') && lower.includes('volume')) {
     return { message: '缺少其余分卷文件,请把所有分卷放在同一目录。', needsPassword: false };
   }
+  /* 私有子算法(ISS-09):ZIPX 里的 Deflate64/PPMd/Jpeg、部分 WinZip AES 变体等,
+     引擎没有对应解码器时只会打「Unsupported Method」并以裸退出码退出。必须给出
+     可读原因与出路——这类包不是损坏,用户换工具就能解开,不能让他误以为是文件坏了 */
+  if (lower.includes('unsupported method') || lower.includes('unsupported compression method')
+    || lower.includes('unsupported feature')) {
+    const algo = stdout.match(/Unsupported Method\s*:?\s*(\S+)/i)?.[1];
+    return {
+      message: `该压缩包使用了引擎不支持的私有压缩算法${algo ? `(${algo})` : ''}。`
+        + '常见于 ZIPX 或部分 WinZip 加密包;文件本身没坏,可改用原打包软件或支持的解压工具打开。',
+      needsPassword: false,
+    };
+  }
   if (lower.includes('cannot open') && lower.includes('as archive')) {
     return { message: '文件不是可识别的压缩包,或已损坏。', needsPassword: false };
   }
@@ -314,7 +402,8 @@ export async function listArchive(archive: string, password?: string): Promise<A
   args.push(archive);
   let stdout: string;
   try {
-    stdout = (await probeArgs(args)).stdout;
+    /* rar/iso 等格式要用完整引擎才列得出来 */
+    stdout = (await probeArgs(args, await engineFor(archive))).stdout;
   } catch (err) {
     const e = err as { code?: string; stdout?: string; message?: string };
     if (e.code === 'ENOENT') throw new EngineError(ERR.ENGINE_MISSING, '压缩引擎未就绪。');
@@ -336,9 +425,9 @@ export async function listArchive(archive: string, password?: string): Promise<A
   return info;
 }
 
-function probeArgs(args: string[]): Promise<{ stdout: string }> {
+function probeArgs(args: string[], exe: string = engineExe()): Promise<{ stdout: string }> {
   return new Promise((resolve, reject) => {
-    const cp = execFile(engineExe(), args, { windowsHide: true, maxBuffer: 128 * 1024 * 1024, encoding: 'buffer' }, (err, stdout) => {
+    const cp = execFile(exe, args, { windowsHide: true, maxBuffer: 128 * 1024 * 1024, encoding: 'buffer' }, (err, stdout) => {
       const text = decodeEngineOutput(Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0));
       if (err) reject(Object.assign(err, { stdout: text })); else resolve({ stdout: text });
     });
@@ -513,15 +602,78 @@ function zipCentralTimes(archive: string): Map<string, string> {
 
 const TXN_TMP_EXT = '.tztmp';
 const TXN_BAK_EXT = '.tzbak';
+/** ISS-15:Windows 上杀软/搜索索引器/引擎自身句柄会延迟释放,rmSync 常以 EBUSY/EPERM 失败。
+ *  同步删除保留快路径(正常一次就成),失败项转后台异步重试 3 次 × 150ms。 */
+const TMP_RM_RETRY_TIMES = 3;
+const TMP_RM_RETRY_DELAY = 150;
+const pendingTmpRemoval = new Set<string>();
+
+function isHandleBusy(e: unknown): boolean {
+  const code = (e as { code?: string } | null)?.code;
+  return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' || code === 'ENOTEMPTY';
+}
+
+/** 后台重试删除;重试耗尽则放弃(留给启动扫描 >24h 残留兜底),绝不向调用方抛错 */
+function scheduleTmpRemoval(p: string, attempt = 1): void {
+  if (attempt === 1) {
+    if (pendingTmpRemoval.has(p)) return;
+    pendingTmpRemoval.add(p);
+  }
+  const timer = setTimeout(() => {
+    try {
+      if (!fs.existsSync(p)) { pendingTmpRemoval.delete(p); return; }
+      fs.rmSync(p, { recursive: true, force: true });
+      pendingTmpRemoval.delete(p);
+    } catch (e) {
+      if (attempt >= TMP_RM_RETRY_TIMES || !isHandleBusy(e)) { pendingTmpRemoval.delete(p); return; }
+      scheduleTmpRemoval(p, attempt + 1);
+    }
+  }, TMP_RM_RETRY_DELAY);
+  /* 重试定时器不得把进程多留 450ms */
+  (timer as unknown as { unref?: () => void }).unref?.();
+}
+
 /** 7za 修改副本时会再建 <副本>.tmp;崩溃/失败清理必须一并清掉,否则启动恢复后残留 */
-function rmTxnTmp(tmp: string, cleaned?: string[]): void {
+function rmTxnTmp(tmp: string, cleaned?: string[]): boolean {
+  let allRemoved = true;
   for (const p of [tmp, `${tmp}.tmp`]) {
     try {
       if (!fs.existsSync(p)) continue;
       fs.rmSync(p, { force: true });
       cleaned?.push(p);
-    } catch { /* 占用时留给下次启动 */ }
+    } catch {
+      /* 句柄占用:转后台异步重试(ISS-15),不阻断事务提交 */
+      scheduleTmpRemoval(p);
+      allRemoved = false;
+    }
   }
+  return allRemoved;
+}
+
+/**
+ * 启动静默清扫(ISS-15):给定目录**一层**内,删除 mtime 超过 maxAge 且未被占用的
+ * `.tztmp` / `.tztmp.tmp` / `.tzbak` 残留。只处理本应用专属后缀,不递归、不触碰
+ * 其他文件;被占用或无权限的直接跳过,不向用户报错。
+ */
+export function sweepStaleTxnTmp(dirs: readonly string[], maxAgeMs = 24 * 60 * 60 * 1000): string[] {
+  const removed: string[] = [];
+  const cutoff = Date.now() - maxAgeMs;
+  for (const dir of dirs) {
+    if (!dir) continue;
+    let names: string[];
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const n of names) {
+      if (!/\.(tztmp|tzbak)(\.tmp)?$/i.test(n)) continue;
+      const p = path.join(dir, n);
+      try {
+        const st = fs.statSync(p);
+        if (st.isDirectory() || st.mtimeMs >= cutoff) continue;
+        fs.rmSync(p, { force: true });
+        removed.push(p);
+      } catch { /* 占用/无权限:留给下次启动 */ }
+    }
+  }
+  return removed;
 }
 /** 修改既有归档:完整性测试上限(用户数据,宁慢必测) */
 const TXN_MODIFY_TEST_MAX = 2 * 1024 ** 3;
@@ -625,7 +777,7 @@ export async function verifyArchiveArtifact(
     if (password) args.push(`-p${password}`);
     args.push(file);
     try {
-      await probeArgs(args);
+      await probeArgs(args, await engineFor(file));
     } catch (err) {
       const t = (err as { stdout?: string }).stdout ?? '';
       throw new EngineError(ERR.VERIFY_FAILED, `完整性校验失败,修改未生效,原压缩包保持原样(${interpretFailure(2, t).message})`);
@@ -685,14 +837,17 @@ export function abortTxn(uid: string, tmp?: string): void {
  * swapping 半态优先还原原归档;staged/committed 只清残留副本与备份。
  * 单项失败保留其 journal 记录,下次启动再试。
  */
-export function recoverStaleTransactions(): { restored: string[]; cleaned: string[] } {
+export function recoverStaleTransactions(): { restored: string[]; cleaned: string[]; dirs: string[] } {
   const restored: string[] = [];
   const cleaned: string[] = [];
+  const dirs = new Set<string>();
   const records = readTxnJournal();
-  if (!records.length) return { restored, cleaned };
+  if (!records.length) return { restored, cleaned, dirs: [] };
   const remaining: TxnRecord[] = [];
   for (const r of records) {
     try {
+      if (r.tmp) dirs.add(path.dirname(r.tmp));
+      let tmpLeft = false;
       /* 解压暂存(kind=extract):目录整体是本任务生成的可丢弃产物,一律删除;
          目标目录(dest)可能已部分提交,属用户数据,绝不触碰 */
       if (r.kind === 'extract') {
@@ -705,17 +860,19 @@ export function recoverStaleTransactions(): { restored: string[]; cleaned: strin
         /* 原归档没了但备份在:替换中途崩溃 → 还原原件 */
         if (!hasArchive && hasBackup) { fs.renameSync(r.backup!, r.archive); restored.push(r.archive); }
         else if (hasArchive && hasBackup) fs.rmSync(r.backup!, { force: true }); // 替换已完成,备份多余
-        rmTxnTmp(r.tmp, cleaned);
+        tmpLeft = !rmTxnTmp(r.tmp, cleaned);
       } else if (r.stage === 'staged') {
-        rmTxnTmp(r.tmp, cleaned);
+        tmpLeft = !rmTxnTmp(r.tmp, cleaned);
       } else { // committed:仅可能剩没删掉的备份
         if (hasBackup) { fs.rmSync(r.backup!, { force: true }); cleaned.push(r.backup!); }
-        rmTxnTmp(r.tmp, cleaned);
+        tmpLeft = !rmTxnTmp(r.tmp, cleaned);
       }
+      /* 副本没删干净(句柄延迟释放):保留记录,下次启动再试,不丢线索 */
+      if (tmpLeft) remaining.push(r);
     } catch { remaining.push(r); }
   }
   writeTxnJournal(remaining);
-  return { restored, cleaned };
+  return { restored, cleaned, dirs: [...dirs] };
 }
 
 /* ------------------------------------------------------------------ */
@@ -956,7 +1113,7 @@ export function assertZipPw(archive: string, pw: string | undefined): void {
 export function preflightCompress(job: CompressJob): void {
   const fmt = job.format ?? inferFormat(job.output);
   if (!isCreatableFormat(fmt)) {
-    throw new EngineError(ERR.BAD_PARAM, `当前内置引擎(7-Zip 21.07 独立版)不支持创建 ${fmt.toUpperCase()} 格式,请改用 7Z/ZIP/TAR.GZ/TAR.XZ/TAR.BZ2,或安装完整版 7-Zip 后在设置中指定其路径。`);
+    throw new EngineError(ERR.BAD_PARAM, `当前引擎不支持创建 ${fmt.toUpperCase()} 格式,请改用 7Z / ZIP / TAR.GZ / TAR.BZ2 / TAR.XZ。`);
   }
   if (job.password) {
     if (fmt === 'zip' && !ZIP_PW_OK.test(job.password)) {
@@ -1037,10 +1194,10 @@ export async function runCompress(job: CompressJob, onProgress: ProgressFn): Pro
 
       if (compound) {
         tar = path.join(os.tmpdir(), `tongzip-${uid}.tar`);
-        const r1 = await runStep(handle, taskId, 'compress', compressArgs({ ...job, format: 'tar' }, tar), onProgress);
+        const r1 = await runStep(handle, taskId, 'compress', compressArgs({ ...job, format: 'tar' }, tar), onProgress, engineExe());
         if (handle.cancelled) return finishCancel(taskId, 'compress', onProgress);
         if (r1.code > 1) return emitError(taskId, 'compress', onProgress, interpretFailure(r1.code, r1.stdout).message);
-        const r2 = await runStep(handle, taskId, 'compress', ['a', '-y', `-t${compound}`, stagePath, tar], onProgress);
+        const r2 = await runStep(handle, taskId, 'compress', ['a', '-y', `-t${compound}`, stagePath, tar], onProgress, engineExe());
         if (handle.cancelled) return finishCancel(taskId, 'compress', onProgress);
         if (r2.code > 1 || !fs.existsSync(stagePath)) {
           return emitError(taskId, 'compress', onProgress, r2.code > 1
@@ -1049,7 +1206,7 @@ export async function runCompress(job: CompressJob, onProgress: ProgressFn): Pro
         }
         await verifyArchiveArtifact(stagePath, job.password, TXN_CREATE_TEST_MAX);
       } else {
-        const r = await runStep(handle, taskId, 'compress', compressArgs(job, sink), onProgress);
+        const r = await runStep(handle, taskId, 'compress', compressArgs(job, sink), onProgress, engineExe());
         if (handle.cancelled) return finishCancel(taskId, 'compress', onProgress);
         if (r.code > 1) return emitError(taskId, 'compress', onProgress, interpretFailure(r.code, r.stdout).message);
         await verifyArchiveArtifact(sink, job.password, stagedTmp ? TXN_MODIFY_TEST_MAX : TXN_CREATE_TEST_MAX);
@@ -1146,7 +1303,7 @@ export async function runExtract(job: ExtractJob, onProgress: ProgressFn): Promi
         if (guardAbort) handle.proc?.kill('SIGKILL');
       }, Math.max(50, guard.watchIntervalMs));
 
-      const r = await runStep(handle, taskId, 'extract', args, onProgress);
+      const r = await runStep(handle, taskId, 'extract', args, onProgress, await engineFor(job.archive));
       if (guardAbort) {
         return emitError(taskId, 'extract', onProgress,
           `资源防护熔断:${guardAbort}。已安全中止,原归档未受影响,半成品输出已清理。`, ERR.GUARD_LIMIT);
@@ -1209,17 +1366,30 @@ function applyExtractRenames(job: ExtractJob, root: string): void {
  * 7z 经管道时无法交互询问且 -y 恒传,不预检则「询问」实际等于静默覆盖。
  * 列目录失败(加密无密码/引擎异常)时返回空 = 不拦截,由任务错误链路兜底。
  */
-export async function extractConflicts(job: ExtractJob): Promise<string[]> {
+export async function extractConflicts(job: ExtractJob): Promise<ExtractConflict[]> {
   let info: ArchiveInfo;
   try { info = await listArchive(job.archive, job.password); } catch { return []; }
   const sels = (job.entries ?? []).map((s) => s.replace(/\/+$/, ''));
   const inSel = (p: string) => !sels.length || sels.some((s) => p === s || p.startsWith(`${s}/`));
-  const out: string[] = [];
+  const out: ExtractConflict[] = [];
   for (const e of info.entries) {
     if (e.isDir || e.path.endsWith('/') || !inSel(e.path)) continue;
     const parts = e.path.split('/').filter((s) => s && s !== '.' && s !== '..');
     if (!parts.length) continue;
-    try { if (fs.existsSync(path.resolve(job.dest, ...parts))) out.push(e.path); } catch { /* 非法段跳过 */ }
+    try {
+      const abs = path.resolve(job.dest, ...parts);
+      if (!fs.existsSync(abs)) continue;
+      const st = fs.statSync(abs);
+      const d = st.mtime;
+      const p2 = (n: number) => String(n).padStart(2, '0');
+      out.push({
+        entry: e.path,
+        existingSize: st.size,
+        existingMtime: `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`,
+        incomingSize: e.size,
+        incomingMtime: e.mtime,
+      });
+    } catch { /* 非法段/不可读跳过 */ }
     if (out.length >= 50) break;
   }
   return out;
@@ -1237,7 +1407,7 @@ export async function extractSingleToTemp(archive: string, entry: string, passwo
   if (password) args.push(`-p${password}`);
   args.push(archive, entry, `-o${dest}`);
   try {
-    await probeArgs(args);
+    await probeArgs(args, await engineFor(archive));
   } catch (err) {
     const e = err as { stdout?: string; message?: string };
     const why = interpretFailure(2, (e.stdout ?? '') + (e.message ?? ''));
@@ -1351,7 +1521,7 @@ export async function runTest(archive: string, password: string | undefined, onP
     try {
       release = await acquireHeavySlot(handle); // 完整性测试同样吃 CPU/磁盘,纳入重型并发闸(3.2)
       if (handle.cancelled) return finishCancel(taskId, 'test', onProgress);
-      const r = await runStep(handle, taskId, 'test', args, onProgress);
+      const r = await runStep(handle, taskId, 'test', args, onProgress, await engineFor(archive));
       if (handle.cancelled) return finishCancel(taskId, 'test', onProgress);
       if (r.code > 1) {
         const why = interpretFailure(r.code, r.stdout);
@@ -1384,7 +1554,7 @@ export async function runDelete(archive: string, entries: string[], onProgress: 
       const args = ['d', '-y', '-spd'];
       if (password) args.push(`-p${password}`);
       args.push(tmp, ...entries);
-      const r = await runStep(handle, taskId, 'delete', args, onProgress);
+      const r = await runStep(handle, taskId, 'delete', args, onProgress, await engineFor(tmp));
       if (handle.cancelled) return finishCancel(taskId, 'delete', onProgress);
       if (r.code > 1) {
         const why = interpretFailure(r.code, r.stdout);

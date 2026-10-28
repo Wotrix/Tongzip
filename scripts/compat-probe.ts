@@ -24,9 +24,18 @@ import {
 } from './probe-lib';
 import { checkFreeSpace } from '../electron/engine';
 
+/* 被测引擎 = 产品主引擎(TongZipEngine 25.01);缺失才回落 7za 21.07 */
 const ENGINE = (() => {
-  const u = path.resolve('release/win-unpacked/resources/engine/7za.exe');
-  return fs.existsSync(u) ? u : path.resolve('engine/7za.exe');
+  for (const p of [
+    'release/win-unpacked/resources/engine/TongZipEngine.exe',
+    'engine/TongZipEngine.exe',
+    'release/win-unpacked/resources/engine/7za.exe',
+    'engine/7za.exe',
+  ]) {
+    const u = path.resolve(p);
+    if (fs.existsSync(u)) return u;
+  }
+  return path.resolve('engine/7za.exe');
 })();
 const APP_EXE = path.resolve('release/win-unpacked/TongZip.exe');
 

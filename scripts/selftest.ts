@@ -15,7 +15,7 @@ import {
   loadTaskHistory, observeTaskEvent, parseHistoryText,
 } from '../electron/history';
 import type { ArchiveFormat, CompressJob, ExtractJob, PersistedTask, ProgressEvent } from '../shared/types';
-import { ERR, ZIP_PW_OK } from '../shared/types';
+import { CREATABLE_FORMATS, ERR, OPEN_ONLY_EXTS, isCreatableFormat, ZIP_PW_OK } from '../shared/types';
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) { console.error('FAIL:', msg); process.exit(1); }
@@ -132,7 +132,9 @@ function assert(cond: unknown, msg: string): asserts cond {
 
   // ── 功能回归:U1 ask 预检 — 目标已有同名文件时必须报冲突而非静默覆盖 ──
   const conflicts = await extractConflicts({ archive: out7z, dest: out2, entries: [], overwrite: 'ask' });
-  assert(conflicts.length > 0 && conflicts.some((c) => c.endsWith('z.txt') || c.endsWith('b.txt')), `extractConflicts 命中已存在文件 count=${conflicts.length}`);
+  /* 冲突清单已升级为结构化对比项(ExtractConflict:entry + 新旧大小/时间),供独立冲突窗展示 */
+  assert(conflicts.length > 0 && conflicts.some((c) => c.entry.endsWith('z.txt') || c.entry.endsWith('b.txt')), `extractConflicts 命中已存在文件 count=${conflicts.length}`);
+  assert(conflicts.every((c) => typeof c.existingSize === 'number' && typeof c.incomingSize === 'number'), 'extractConflicts 返回新旧文件大小(冲突窗对比用)');
   const fresh = await extractConflicts({ archive: out7z, dest: path.join(root, 'never-exists'), entries: [], overwrite: 'ask' });
   assert(fresh.length === 0, 'extractConflicts 空目标目录无冲突');
 
@@ -466,6 +468,12 @@ function assert(cond: unknown, msg: string): asserts cond {
     'IP1d zip ASCII 密码放行(支持格式不被误拒)');
   assert(ipErr(() => preflightCompress({ ...baseJob, output: 'x.7z', format: '7z', password: '中文密码' } as CompressJob)).code === '',
     'IP1e 7z 中文密码放行(PW 系列实测可用,不得误拦)');
+  /* IP1f ISS-09 口径核验:lzma/lzma86/zipx 只能打开/解压,绝不能进入新建格式能力表;
+     关联芯片(ASSOC_EXTS)合法与否不在本断言面 —— 能力真相只看 CREATABLE_FORMATS */
+  assert(OPEN_ONLY_EXTS.every((e) => !CREATABLE_FORMATS.some((f) => f === e || f.startsWith(`${e}.`))),
+    'IP1f 仅可打开格式(lzma/lzma86/zipx)不在创建能力表内');
+  assert(OPEN_ONLY_EXTS.every((e) => !isCreatableFormat(e as ArchiveFormat)),
+    'IP1f2 isCreatableFormat 对仅可打开格式一律为 false');
   // IP2 assertZipPw:仅 zip 拦截非 ASCII;7z 同名密码放行
   assert(ipErr(() => assertZipPw('a.zip', '中文')).code === ERR.BAD_PARAM && ipErr(() => assertZipPw('a.7z', '中文')).code === ''
     && ipErr(() => assertZipPw('a.zip', 'ascii')).code === '', 'IP2 assertZipPw 只对 zip 生效且不误拦');

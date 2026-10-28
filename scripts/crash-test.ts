@@ -29,7 +29,15 @@ import os from 'node:os';
 import path from 'node:path';
 
 const EXE = path.resolve('release/win-unpacked/TongZip.exe');
-const ENGINE = path.resolve('release/win-unpacked/resources/engine/7za.exe');
+/* 产品主引擎已品牌化为 TongZipEngine.exe(7-Zip 25.01 完整版),7za.exe 21.07 仅兜底。
+   演练前置造包必须用与产品同款的引擎,否则把包造出来的是另一个实现 */
+const ENGINE_DIR = path.resolve('release/win-unpacked/resources/engine');
+const ENGINE = fs.existsSync(path.join(ENGINE_DIR, 'TongZipEngine.exe'))
+  ? path.join(ENGINE_DIR, 'TongZipEngine.exe')
+  : path.join(ENGINE_DIR, '7za.exe');
+/* 引擎进程镜像名:主引擎与兜底都要认。只认 7za.exe 会让改名后的引擎“永远不在场”，
+   捕捉窗口全部超时→C1/C2 假失败(本次回归就踩在这里) */
+const ENGINE_IMAGES = ['TongZipEngine.exe', '7za.exe'];
 const PW = 'CrashDrill#测试-pw9';
 let failures = 0;
 
@@ -66,28 +74,35 @@ function cleanupAll(): void {
 process.on('exit', cleanupAll);
 process.on('uncaughtException', (e) => { console.error('UNCAUGHT', e); failures++; cleanupAll(); process.exit(1); });
 
-/** 按命令行列过滤 7za 进程(只认属于本演练工作目录的引擎)。CIM 冷启动要 1-2s,仅在快检命中后调用 */
+/** 按命令行列过滤引擎进程(只认属于本演练工作目录的引擎)。CIM 冷启动要 1-2s,仅在快检命中后调用 */
 function enginePids(hint: string): number[] {
   try {
+    const filter = ENGINE_IMAGES.map((n) => `Name='${n}'`).join(' OR ');
     const out = execFileSync('powershell', ['-NoProfile', '-Command',
-      `Get-CimInstance Win32_Process -Filter "Name='7za.exe'" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`],
+      `Get-CimInstance Win32_Process -Filter "${filter}" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`],
       { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
     const rows = JSON.parse(out.trim().startsWith('[') ? out : `[${out}]`) as { ProcessId: number; CommandLine: string | null }[];
     return rows.filter((r) => (r.CommandLine ?? '').toLowerCase().includes(hint.toLowerCase())).map((r) => r.ProcessId);
   } catch { return []; }
 }
 
-/** 轻量快检:tasklist 一次 ~150ms 拿到全部 7za pid,可进毫秒级捕捉路径(CIM 冷启动 1-2s 只能用于非关键路径) */
+/** 轻量快检:tasklist 单镜像过滤一次 ~150ms,可进毫秒级捕捉路径(CIM 冷启动 1-2s 只能用于非关键路径)。
+ *  主引擎优先,仅当它不在场时才补查兜底 7za —— 不能每次全量 tasklist:多出的 200-300ms
+ *  会把捕捉延迟推到提交之后(C2 三次全部过晚的实测原因)。改名后主引擎叫 TongZipEngine.exe。 */
 function enginePidsFast(): number[] {
-  try {
-    const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq 7za.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8' });
-    const pids: number[] = [];
-    for (const line of out.split('\n')) {
-      const m = /^"7za\.exe","(\d+)"/i.exec(line.trim());
-      if (m) pids.push(Number(m[1]));
-    }
-    return pids;
-  } catch { return []; }
+  for (const name of ENGINE_IMAGES) {
+    try {
+      const out = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${name}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' });
+      const re = new RegExp(`^"${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}","(\\d+)"`, 'i');
+      const pids: number[] = [];
+      for (const line of out.split('\n')) {
+        const m = re.exec(line.trim());
+        if (m) pids.push(Number(m[1]));
+      }
+      if (pids.length) return pids;
+    } catch { /* 该镜像名无进程或 tasklist 失败:试下一个 */ }
+  }
+  return [];
 }
 
 /** 超时现场快照:区分"任务没启动 / 秒完成错过 / 记录没写",不靠猜 */
@@ -99,7 +114,7 @@ function dumpDrillState(ud: string, work: string, jobId?: string): string {
     parts.push(`history=${JSON.stringify(jobId ? h.filter((t) => t.id === jobId) : h).slice(0, 400)}`);
   } catch { parts.push('history=<无>'); }
   try { parts.push(`work目录=${fs.readdirSync(work).join('|').slice(0, 300)}`); } catch { /* noop */ }
-  parts.push(`7za在场=${enginePidsFast().join(',') || '否'}`);
+  parts.push(`引擎在场=${enginePidsFast().join(',') || '否'}`);
   return parts.join(' ;; ');
 }
 
@@ -551,7 +566,10 @@ async function caseC4(): Promise<void> {
     ['C3b', () => caseC3('crash3b', { stage: 'committed', restoredExpect: 'new', rolledBackMark: false })],
     ['C4', caseC4],
   ];
+  /* 可选单选:node crash-test.cjs C2 —— 仅调试用,默认(无参数)仍跑全部,CI 行为不变 */
+  const only = process.argv.slice(2).map((a) => a.toUpperCase());
   for (const [name, run] of cases) {
+    if (only.length && !only.includes(name.toUpperCase())) continue;
     const t0 = Date.now();
     try {
       await Promise.race([run(), new Promise((_, rej) => setTimeout(() => rej(new Error(`${name} 案例总超时(300s)`)), 300000))]);

@@ -8,6 +8,11 @@
 ; uninstallShell —— 单一数据源,只删 TongZip 自写的键(shell\TongZip、TongZip.* ProgID、
 ; 自己写过的 open\command/DefaultIcon、默认应用登记),绝不触碰用户 UserChoice。
 ; 更新场景(isUpdated)跳过:新版本装好会由应用重新按需注册,卸载钩子不该抹掉。
+;
+; 用户数据(ISS-04 定档):卸载**不删除** %APPDATA%\TongZip 下的设置与任务历史。
+; package.json build.nsis.deleteAppDataOnUninstall=false 已显式固化该契约,本脚本
+; 也不得添加任何 RemoveFolderEx/DeleteRegKey 指向 userData 的语句——升级重装后
+; 设置、历史、最近列表必须保留。卸载器唯一允许触碰的是 HKCU 的 shell 集成键。
 !macro customUnInit
   ${ifNot} ${isUpdated}
     DetailPrint "TongZip: cleaning shell integration (HKCU)..."

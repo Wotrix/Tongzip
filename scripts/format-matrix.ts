@@ -26,9 +26,19 @@ const PW = 'Fmt-Matrix-pw-ASCII-9'; // 加密往返基线用 ASCII:实测发现 
 const ORIG_CWD = process.cwd(); // L2 需要 chdir(SRC) 做相对入包;产物路径必须锤定原始 cwd,否则 writeOutJson 会落进 %TEMP% 工作目录被 cleanupAll 删掉
 const PW_UNI = 'Fmt#矩阵-pw-9';
 const SRC_TXT = 'TongZip phase4 format probe ✓ 中文 ünïcode\n'.repeat(64);
+/* 被测引擎 = 产品主引擎(TongZipEngine 25.01 完整版);缺失才回落 7za 21.07。
+   矩阵结论必须对应产品实际能力,拿旧引擎的能力边界去写发布说明会误导用户 */
 const ENGINE = (() => {
-  const u = path.resolve('release/win-unpacked/resources/engine/7za.exe');
-  return fs.existsSync(u) ? u : path.resolve('engine/7za.exe');
+  for (const p of [
+    'release/win-unpacked/resources/engine/TongZipEngine.exe',
+    'engine/TongZipEngine.exe',
+    'release/win-unpacked/resources/engine/7za.exe',
+    'engine/7za.exe',
+  ]) {
+    const u = path.resolve(p);
+    if (fs.existsSync(u)) return u;
+  }
+  return path.resolve('engine/7za.exe');
 })();
 const APP_EXE = path.resolve('release/win-unpacked/TongZip.exe');
 let WORK = '';

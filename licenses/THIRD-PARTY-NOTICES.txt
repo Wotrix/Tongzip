@@ -5,18 +5,23 @@ TongZip 第三方组件声明 / THIRD-PARTY NOTICES
 
 一、随应用分发的二进制
 ----------------------
-1. 7-Zip 命令行引擎 — engine/7za.exe
-   版本   : 7-Zip 21.07 x64 standalone(以运行时引擎自检输出为准)
-   来源   : 7-Zip 官方网站 https://7-zip.org/(由开发者手工取得随包分发,
-            未做修改;如升级引擎请同步核对本声明与 LICENSE-7-Zip.txt)
+1. TongZip 引擎(TongZipEngine.exe)与 7-Zip 组件 — engine/TongZipEngine.exe + engine/7z.dll、engine/7za.exe
+   版本   : 基于 7-Zip 25.01 x64(完整版)与 21.07 x64 standalone(以运行时引擎自检输出为准)
+   来源   : 7-Zip 官方网站 https://7-zip.org/(从官方安装包中提取;如升级引擎请同步
+            核对本声明与 LICENSE-7-Zip.txt)
    许可证 : GNU LGPL v2.1(主体);部分代码附 unRAR license restriction、
             BSD 3-clause / BSD 2-clause 条款 — 全文见同目录 LICENSE-7-Zip.txt
-   合规   : TongZip 以独立子进程命令行方式调用未修改的 7za.exe,不与其代码
-            链接;依 LGPL 与 7-Zip license 要求在分发中包含其二进制与许可文本。
-   能力边界: 7za standalone 不含 RAR 解码与 ZSTD 编解码。因此 .rar/.zst/.iso
-            等格式仅在用户系统安装了完整版 7-Zip 时可打开(应用内
-            ARCHIVE_EXTS_SYS_ONLY 清单为单一数据源);本应用不内置、亦不声称
-            任何 RAR 创建能力(unRAR  restriction:不得用于开发 RAR 兼容压缩器)。
+   修改说明(依 LGPL 要求披露): 仅对二进制做了两处非功能性调整 ——
+            a) 文件由 7z.exe 重命名为 TongZipEngine.exe;
+            b) 版本资源中 ProductName 改为 "TongZip Engine"、FileDescription 改为
+               "TongZip 压缩引擎"、OriginalFilename 改为 TongZipEngine.exe。
+            解码/编码逻辑与命令行行为完全未修改,CompanyName/LegalCopyright 保持
+            "Igor Pavlov / Copyright (c) 1999-2025 Igor Pavlov" 原样。
+   合规   : TongZip 以独立子进程命令行方式调用该引擎,不与其代码链接;
+            依 LGPL 与 7-Zip license 要求在分发中包含其二进制与许可文本。
+   能力   : 支持 7z/zip/tar/gzip/bzip2/xz/cab/001/rar(RAR4、RAR5)/iso(ISO9660、UDF)/
+            wim/zstd 等,安装后无需用户另装 7-Zip。本应用不内置、亦不声称任何
+            RAR 创建能力(unRAR restriction:不得用于开发 RAR 兼容压缩器)。
 
 2. Electron 运行时(含 Chromium、Node.js、V8 等捆绑组件)
    版本   : 与 package.json devDependencies.electron 对应(构建时锁定)

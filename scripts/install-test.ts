@@ -234,12 +234,16 @@ async function main(): Promise<void> {
   record({ id: 'INS-01', item: '静默安装 /S /D=临时目录', expect: 'exe+卸载器在场', actual: `dir=${dirOk ? 'ok' : 'MISSING'}`, verdict: dirOk ? 'ok' : 'mismatch', detail: `安装目录=${INST_DIR}; 卸载器=${uninsPath ? path.basename(uninsPath) : '(未找到)'}` });
   if (!dirOk) throw new Error('安装失败,终止后续步骤');
 
-  /* 3. 产物完整性:目录结构 + 7za 哈希与源产物一致 */
+  /* 3. 产物完整性:目录结构 + 引擎三文件哈希与源产物一致(主引擎必须与 7z.dll 成对随包) */
   const manifest = fileManifest(INST_DIR);
-  const engInstalled = path.join(INST_DIR, 'resources', 'engine', '7za.exe');
-  const engSource = path.join(WIN_UNPACKED, 'resources', 'engine', '7za.exe');
-  const hashMatch = fs.existsSync(engInstalled) && fs.existsSync(engSource) && sha256(engInstalled) === sha256(engSource);
-  record({ id: 'INS-02', item: '引擎 7za 哈希一致性', expect: '与 win-unpacked 源一致', actual: hashMatch ? 'match' : 'DIFF', verdict: hashMatch ? 'ok' : 'mismatch', detail: `files=${Object.keys(manifest).length}, asar=${'resources/app.asar' in manifest}` });
+  const engFiles = ['TongZipEngine.exe', '7z.dll', '7za.exe'];
+  const engBad = engFiles.filter((n) => {
+    const a = path.join(INST_DIR, 'resources', 'engine', n);
+    const b = path.join(WIN_UNPACKED, 'resources', 'engine', n);
+    return !(fs.existsSync(a) && fs.existsSync(b) && sha256(a) === sha256(b));
+  });
+  const hashMatch = engBad.length === 0;
+  record({ id: 'INS-02', item: '引擎三文件哈希一致性(主引擎+7z.dll+兜底 7za)', expect: '与 win-unpacked 源一致', actual: hashMatch ? 'match' : `DIFF(${engBad.join(',')})`, verdict: hashMatch ? 'ok' : 'mismatch', detail: `files=${Object.keys(manifest).length}, asar=${'resources/app.asar' in manifest}` });
 
   /* 4. 卸载登记 + 快捷方式 */
   const uninsKey = uninsKeyFound() ?? UNINS_KEY_GUESS;

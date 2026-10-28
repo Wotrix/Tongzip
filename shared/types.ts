@@ -9,7 +9,8 @@ export type ArchiveFormat = '7z' | 'zip' | 'tar' | 'tar.gz' | 'tar.xz' | 'tar.bz
 /* 压缩包扩展名清单 — 全工程单一数据源(按自带 7za 21.07 实测能力)      */
 /* ------------------------------------------------------------------ */
 
-/** 自带 7za 可直接识别/解压的格式(不含点,小写) */
+/** 自带 7za 可直接识别/解压的格式(不含点,小写)。
+ *  注意:这是「可打开」清单,与「可创建」无关 —— 能否新建另见 CREATABLE_FORMATS */
 export const ARCHIVE_EXTS_OPENABLE: readonly string[] = [
   '7z', 'zip', 'zipx', 'z01', 'tar', 'tgz', 'tpz', 'ova', 'gz', 'gzip',
   'bz2', 'tbz2', 'tbz', 'bzip2', 'xz', 'txz', 'lzma', 'lzma86',
@@ -25,9 +26,40 @@ export const ARCHIVE_EXTS_SYS_ONLY: readonly string[] = [
 /** 全部可识别为压缩包的扩展名(列表识别、扫描、文件图标用) */
 export const ARCHIVE_EXTS: readonly string[] = [...ARCHIVE_EXTS_OPENABLE, ...ARCHIVE_EXTS_SYS_ONLY];
 
+/**
+ * 「设为默认程序」里展示与登记的格式:只留真正的压缩/归档格式。
+ * 前 6 个是最常用的一线格式(7z/zip/rar/tar/gzip/iso),排在列表最前面;
+ * 从 ARCHIVE_EXTS 里剔除 Office 文档与开发归档(.docx/.xlsx/.odt/.ods/.epub、.jar/.war/.ear),
+ * 这些用户不会希望双击就交给压缩软件。
+ */
+export const ASSOC_EXTS: readonly string[] = [
+  '7z', 'zip', 'rar', 'tar', 'gzip', 'iso',
+  'zipx', 'z01', 'tgz', 'tpz', 'ova', 'gz',
+  'bz2', 'tbz2', 'tbz', 'bzip2', 'xz', 'txz', 'lzma', 'lzma86',
+  'cab', '001', 'zst', 'wim', 'swm', 'esd',
+];
+
+/**
+ * 自带 7za 21.07 解不了的格式(实测 `7za i` 的 Formats 里没有 Rar/Iso/Udf/zstd/WIM):
+ * 只有换成完整版 7-Zip 引擎(7z.exe + 7z.dll)才能打开。UI 上要给这些格式加标注,
+ * 避免用户把它们设为默认后双击却打不开。
+ */
+export const FULL_ENGINE_EXTS: readonly string[] = ['rar', 'iso', 'zst', 'wim', 'swm', 'esd'];
+
 /** 自带 7za 21.07 实测可创建的格式(单一真相,阶段 4 X3 实测;tar.zst 无 zstd 编码器不在列)。
  * 主进程 preflightCompress 与 UI 禁用态共用(ISS-02):不支持的创建格式在引擎启动前明确拒绝 */
 export const CREATABLE_FORMATS: readonly ArchiveFormat[] = ['7z', 'zip', 'tar', 'tar.gz', 'tar.bz2', 'tar.xz'];
+
+/**
+ * ISS-09 定档的「仅可打开」格式:文件关联合法(芯片可点、可双击打开/解压),
+ * 但绝不能出现在新建压缩包/追加的格式列表里。
+ * - lzma / lzma86:独立引擎只读不写(实测 `a -tlzma` 返回 System ERROR);
+ * - zipx:无创建能力,且部分私有子算法(Deflate64 / PPMd / Jpeg 等)能否解开取决于引擎版本,
+ *   失败时必须给可读提示(见 engine.ts interpretFailure 的 Unsupported Method 分支),
+ *   不得只丢裸退出码。
+ * 能力真相仍以 CREATABLE_FORMATS 为准,本常量仅为口径与断言提供单一引用点。
+ */
+export const OPEN_ONLY_EXTS: readonly string[] = ['lzma', 'lzma86', 'zipx'];
 
 export function isCreatableFormat(f: ArchiveFormat): boolean {
   return CREATABLE_FORMATS.includes(f);
@@ -130,8 +162,42 @@ export interface ExtractJob {
   nestDepth?: number;
 }
 
+/** 解压覆盖冲突的一项:目标目录现有文件 vs 压缩包内同名文件(供冲突窗口做对比展示) */
+export interface ExtractConflict {
+  /** 归档内路径 */
+  entry: string;
+  /** 目标位置已存在的文件大小/时间 */
+  existingSize: number;
+  existingMtime: string;
+  /** 压缩包内同名文件大小/时间 */
+  incomingSize: number;
+  incomingMtime: string;
+}
+
+/** 冲突处理方式(与 ExtractJob.overwrite 同义,单独命名供独立冲突窗口使用) */
+export type ConflictChoice = 'skip' | 'overwrite' | 'rename';
+
+/** 默认程序关联状态:哪些压缩包扩展名已经把 TongZip 设为默认(UserChoice 指向本应用) */
+export interface AssociationStatus {
+  total: number;
+  /** 完整格式清单(固定顺序,供 UI 稳定排版) */
+  exts: string[];
+  associated: string[];
+  missing: string[];
+}
+
+/** 独立冲突窗口的上下文:发起解压的窗口把参数交给主进程,再转给冲突窗口 */
+export interface ConflictRequest {
+  archive: string;
+  dest: string;
+  entries: string[];
+  password?: string;
+  totalBytes?: number;
+  conflicts: ExtractConflict[];
+}
+
 /** 解压启动结果:taskId=任务已启动;conflicts=ask 预检发现的已存在目标文件清单(上限 50 项) */
-export type ExtractStart = { taskId?: string; conflicts?: string[] };
+export type ExtractStart = { taskId?: string; conflicts?: ExtractConflict[] };
 
 /* ------------------------------------------------------------------ */
 /* 解压资源防护上限(阶段 3.2)— 安全默认值 + settings.guard 可配置       */

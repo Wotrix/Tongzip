@@ -92,7 +92,8 @@
       "allowToChangeInstallationDirectory": true,
       "shortcutName": "TongZip",
       "license": "licenses/LICENSE-7-Zip.txt",
-      "include": "build/uninstall.nsh"
+      "include": "build/uninstall.nsh",
+      "deleteAppDataOnUninstall": false
     },
     "publish": [
       {

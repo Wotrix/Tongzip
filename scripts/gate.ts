@@ -97,11 +97,15 @@ function auditArtifacts(): void {
   mustFile(path.join(RELEASE, `TongZip ${v}.exe`), 1024 * 1024);
   const unpacked = path.join(RELEASE, 'win-unpacked');
   mustFile(path.join(unpacked, 'TongZip.exe'), 1024 * 1024);
-  /* 引擎:随包文件与源文件逐字节同哈希(篡改/漏更即刻暴露) */
-  const engSrc = path.join(R, 'engine', '7za.exe');
-  const engOut = path.join(unpacked, 'resources', 'engine', '7za.exe');
-  mustFile(engSrc); mustFile(engOut);
-  if (sha256(engSrc) !== sha256(engOut)) throw new Error('产物内 7za.exe 与源 engine/7za.exe 哈希不一致');
+  /* 引擎:随包文件与源文件逐字节同哈希(篡改/漏更即刻暴露)。
+     主引擎 TongZipEngine.exe(7-Zip 25.01 完整版)必须与 7z.dll 成对随包——
+     缺 dll 时 exe 起不来只能默默退到 7za 能力,rar/iso 直接打不开;兜底 7za.exe 照旧校验 */
+  for (const eng of ['TongZipEngine.exe', '7z.dll', '7za.exe']) {
+    const engSrc = path.join(R, 'engine', eng);
+    const engOut = path.join(unpacked, 'resources', 'engine', eng);
+    mustFile(engSrc); mustFile(engOut);
+    if (sha256(engSrc) !== sha256(engOut)) throw new Error(`产物内 ${eng} 与源 engine/${eng} 哈希不一致`);
+  }
   /* 许可证与关键资源 */
   mustFile(path.join(unpacked, 'resources', 'licenses', 'LICENSE-7-Zip.txt'), 1000);
   mustFile(path.join(unpacked, 'resources', 'licenses', 'THIRD-PARTY-NOTICES.txt'), 100);
