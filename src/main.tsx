@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import TaskWindow from './components/TaskWindow';
+import ConflictWindow from './components/ConflictWindow';
 import FolderView from './views/FolderView';
 import { ToastHost } from './components/ui';
 import './index.css';
@@ -22,12 +23,13 @@ void (async () => {
   window.tz.onThemeChanged((dark) => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   });
-  // 一套 bundle 三路分流:task=独立任务窗 / folder=独立文件夹浏览窗 / 其余=主窗
+  // 一套 bundle 四路分流:task=独立任务窗 / conflict=解压冲突窗 / folder=独立文件夹浏览窗 / 其余=主窗
   const q = new URLSearchParams(location.search);
   const kind = q.get('window');
   createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       {kind === 'task' ? <TaskWindow />
+        : kind === 'conflict' ? <ConflictWindow />
         : kind === 'folder' ? (
           <ToastHost>
             <FolderView dir={decodeURIComponent(q.get('dir') ?? '') || 'C:/'} standalone />

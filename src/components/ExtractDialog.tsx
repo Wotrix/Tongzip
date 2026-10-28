@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { ExtractJob } from '@shared/types';
+import type { ExtractConflict, ExtractJob } from '@shared/types';
 import { ERR } from '@shared/types';
 import { Modal, useToast, useModalCloseBridge, ModalCloseBinder } from './ui';
 import { IconExtract } from './icons';
@@ -21,7 +21,7 @@ export default function ExtractDialog({ archive, entries, api, totalBytes, onClo
   const [overwrite, setOverwrite] = useState<ExtractJob['overwrite']>('ask');
   const [busy, setBusy] = useState(false);
   /* ask 预检发现的同名条目:非空时展示决策条,用户选完模式后重发 */
-  const [conflicts, setConflicts] = useState<string[] | null>(null);
+  const [conflicts, setConflicts] = useState<ExtractConflict[] | null>(null);
   /* 条目落地重命名: entry → 新名;editing 为正在行内编辑的 entry */
   const [renames, setRenames] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string | null>(null);

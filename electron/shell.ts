@@ -12,8 +12,8 @@ import { execFile } from 'node:child_process';
 import { app } from 'electron';
 import { promisify } from 'node:util';
 import path from 'node:path';
-import type { ContextMenuSettings } from '../shared/types';
-import { ARCHIVE_EXTS, ARCHIVE_EXTS_OPENABLE, ARCHIVE_EXTS_SYS_ONLY, COMPRESS_TOKENS } from '../shared/types';
+import type { AssociationStatus, ContextMenuSettings } from '../shared/types';
+import { ARCHIVE_EXTS, ARCHIVE_EXTS_OPENABLE, ARCHIVE_EXTS_SYS_ONLY, ASSOC_EXTS, COMPRESS_TOKENS } from '../shared/types';
 
 const run = promisify(execFile);
 const REG = 'reg.exe';
@@ -84,33 +84,47 @@ function compressItem(itemKey: string, label: string, token: string): ItemDef {
 
 function compressItems(o: ContextMenuSettings): ItemDef[] {
   const all: [keyof ContextMenuSettings, ItemDef][] = [
-    ['compress7z', compressItem('Compress7z', '压缩为 7z', '.7z')],
-    ['compressZip', compressItem('CompressZip', '压缩为 ZIP', '.zip')],
-    ['compressTarGz', compressItem('CompressTarGz', '压缩为 tar.gz', '.tar.gz')],
-    ['compressDialog', { key: 'CompressDialog', label: '压缩选项…', args: '--compress-dialog "%1"' }],
+    ['compress7z', compressItem('ACompress7z', '压缩为 7z', '.7z')],
+    ['compressZip', compressItem('BCompressZip', '压缩为 ZIP', '.zip')],
+    ['compressTarGz', compressItem('CCompressTarGz', '压缩为 tar.gz', '.tar.gz')],
+    /* Z 前缀:让「新建压缩包…」排在子菜单最后(Explorer 按子键名排序) */
+    ['compressDialog', { key: 'ZNew', label: '新建压缩包…', args: '--compress-dialog "%1"' }],
   ];
   return all.filter(([k]) => o[k]).map(([, v]) => v);
 }
 
+/** 文件夹空白处右键:%V 是当前目录 → 打开压缩对话框,名称/位置预填当前目录 */
+function backgroundItems(o: ContextMenuSettings): ItemDef[] {
+  if (!o.compressDialog) return [];
+  return [{ key: 'ZNew', label: '新建压缩包…', args: '--compress-dialog "%V"' }];
+}
+
 function extractItems(o: ContextMenuSettings): ItemDef[] {
   const all: [keyof ContextMenuSettings, ItemDef][] = [
-    ['open', { key: 'Open', label: '打开', args: '--open "%1"' }],
-    ['smartExtract', { key: 'SmartExtract', label: '智能解压', args: '--smart-extract "%1"' }],
-    ['extractTo', { key: 'ExtractTo', label: '解压到同名文件夹', args: '--extract "%1"' }],
-    ['extractHere', { key: 'ExtractHere', label: '解压到当前文件夹', args: '--extract-here "%1"' }],
-    ['extractDialog', { key: 'ExtractDialog', label: '解压到…', args: '--extract-dialog "%1"' }],
+    ['open', { key: 'AOpen', label: '打开', args: '--open "%1"' }],
+    ['smartExtract', { key: 'BSmartExtract', label: '智能解压', args: '--smart-extract "%1"' }],
+    ['extractTo', { key: 'CExtractTo', label: '解压到同名文件夹', args: '--extract "%1"' }],
+    ['extractHere', { key: 'DExtractHere', label: '解压到当前文件夹', args: '--extract-here "%1"' }],
+    ['extractDialog', { key: 'EExtractTo', label: '解压到…', args: '--extract-to "%1"' }],
   ];
   return all.filter(([k]) => o[k]).map(([, v]) => v);
 }
 
 /**
- * 压缩菜单只在「普通文件 / 文件夹」上出现:压缩包交给解压菜单。
- * Explorer 对 .7z 这类文件会同时命中 `*` 与 `.7z` 两个类,不排除的话压缩包右键会混进压缩项。
- * AppliesTo 是 AQS 表达式;值写坏时系统会忽略该值(退回显示原菜单),不会把菜单彻底弄丢。
+ * 压缩菜单用 AppliesTo 在压缩包上隐藏。
+ * 约束(实测):40 条 AND 组成的长表达式(1259 字符)会被 Win11 判为「永不匹配」,结果所有文件都看不到菜单,
+ * 所以这里只保留最主流的 10 种压缩包后缀;列表外的格式(如 .jar/.docx 伪装成压缩包)仍会显示压缩项。
  */
-const NOT_ARCHIVE_APPLIES_TO = ARCHIVE_EXTS
-  .map((e) => `NOT System.FileName:~"*.${e}"`)
-  .join(' AND ');
+const NOT_ARCHIVE_APPLIES_TO = [
+  '7z', 'zip', 'rar', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst', 'iso',
+].map((e) => `NOT System.FileName:~"*.${e}"`).join(' AND ');
+
+/**
+ * 分流策略:压缩菜单只挂文件/文件夹,并靠上面那份「较短」的 AppliesTo 在压缩包上隐藏;
+ * 解压菜单挂在 SystemFileAssociations\<ext>(与 ProgID 无关,任何程序接管该格式都生效)。
+ * AppliesTo 一旦写长(40 条)就会被判「永不匹配」导致菜单整体消失,所以列表外格式仍会显示压缩项;
+ * 要彻底按类型分流只能上 COM Shell Extension。
+ */
 
 /**
  * 在 shell\TongZip 下写一组真实子菜单项(Bandizip 式二级上下文菜单)。
@@ -125,15 +139,19 @@ const NOT_ARCHIVE_APPLIES_TO = ARCHIVE_EXTS
  * 子动词只写 MUIVerb + command(与 hash 同形);不写 ExtendedCommandLine/MultipleExtensions,
  *   这两个值在 Win11 26H1 下会让级联项被当作叶子处理。items 为空则整个不建。
  */
-async function writeMenu(base: string, items: ItemDef[], cmd0: string, appliesTo?: string): Promise<void> {
+async function writeMenu(base: string, items: ItemDef[], cmd0: string, opts: { appliesTo?: string; label?: string } = {}): Promise<void> {
   if (!items.length) return;
-  await reg('add', base, '/v', 'MUIVerb', '/d', 'TongZip', '/f');
+  await reg('add', base, '/v', 'MUIVerb', '/d', opts.label ?? 'TongZip', '/f');
   await reg('add', base, '/v', 'Icon', '/d', appIcon(), '/f');
   await reg('add', base, '/v', 'SubCommands', '/t', 'REG_SZ', '/d', '', '/f');
-  if (appliesTo) await reg('add', base, '/v', 'AppliesTo', '/d', appliesTo, '/f');
+  /* 父项排到菜单前面(Position=Top),否则会被系统项挤到中间 */
+  await reg('add', base, '/v', 'Position', '/d', 'Top', '/f');
+  if (opts.appliesTo) await reg('add', base, '/v', 'AppliesTo', '/d', opts.appliesTo, '/f');
   for (const i of items) {
     const dir = `${base}\\shell\\${i.key}`;
     await reg('add', dir, '/v', 'MUIVerb', '/d', i.label, '/f');
+    /* 每个子项也挂一次图标:二级菜单里逐项显示 TongZip logo */
+    await reg('add', dir, '/v', 'Icon', '/d', appIcon(), '/f');
     await reg('add', `${dir}\\command`, '/v', '', '/d', `${cmd0} ${i.args}`, '/f');
   }
 }
@@ -153,16 +171,23 @@ export async function installShell(o: ContextMenuSettings): Promise<void> {
   await uninstallShell(true); // 先清旧键,保证幂等与路径刷新;保留默认应用登记(刷新菜单不该抹掉它)
   const cmd0 = launcher();
 
-  /* 文件/文件夹上的压缩菜单;`*` 用 AppliesTo 排除压缩包扩展名,压缩包只留解压菜单 */
+  /* 文件/文件夹上的压缩菜单(压缩包由 AppliesTo 隐藏,父项统一叫 TongZip) */
   const cItems = compressItems(o);
   for (const t of ['*', 'Directory']) {
-    await writeMenu(`${ROOT}\\${t}\\shell\\TongZip`, cItems, cmd0, t === '*' ? NOT_ARCHIVE_APPLIES_TO : undefined);
+    await writeMenu(`${ROOT}\\${t}\\shell\\TongZip`, cItems, cmd0, {
+      appliesTo: t === '*' ? NOT_ARCHIVE_APPLIES_TO : undefined,
+    });
   }
+  /* 文件夹空白处右键:新建压缩包(%V = 当前目录) */
+  await writeMenu(`${ROOT}\\Directory\\Background\\shell\\TongZip`, backgroundItems(o), cmd0);
 
-  /* 压缩包扩展名上的解压菜单 */
+  /* 压缩包扩展名上的解压菜单。
+     不能挂 `.ext\shell`:当该扩展名的类默认值指向别人的 ProgID(NanaZip/Bandizip 等)时,
+     Explorer 只认 ProgID 的 shell,`.ext\shell` 里的第三方项根本不显示(实测 .7z 上完全没有)。
+     SystemFileAssociations\<ext>\shell 是 Windows 专门给「某类型追加菜单」的位置,与 ProgID 无关。 */
   const eItems = extractItems(o);
   for (const e of EXTS) {
-    await writeMenu(`${ROOT}\\${e}\\shell\\TongZip`, eItems, cmd0);
+    await writeMenu(`${ROOT}\\SystemFileAssociations\\${e}\\shell\\TongZipExtract`, eItems, cmd0);
     if (o.openWith) {
       await reg('add', `${ROOT}\\${e}\\OpenWithProgids`, '/v', progidFor(e), '/t', 'REG_NONE', '/f');
     }
@@ -200,12 +225,14 @@ async function deleteOpenIfOurs(e: string, cmd0: string): Promise<void> {
 
 /** keepDefaultApps=true:installShell 内部重写菜单时不清「默认应用」登记(否则勾一下开关就会从默认应用列表消失) */
 export async function uninstallShell(keepDefaultApps = false): Promise<void> {
-  for (const t of ['*', 'Directory']) {
+  for (const t of ['*', 'Directory', 'Directory\\Background']) {
     await regQuiet('delete', `${ROOT}\\${t}\\shell\\TongZip`, '/f');
   }
   const cmd0 = launcher();
   for (const e of EXTS) {
     await regQuiet('delete', `${ROOT}\\${e}\\shell\\TongZip`, '/f');
+    await regQuiet('delete', `${ROOT}\\${e}\\shell\\TongZipExtract`, '/f');
+    await regQuiet('delete', `${ROOT}\\SystemFileAssociations\\${e}\\shell\\TongZipExtract`, '/f');
     await regQuiet('delete', `${ROOT}\\${e}\\OpenWithProgids`, '/v', progidFor(e), '/f');
   }
   for (const e of EXTS_OPENABLE) {
@@ -269,8 +296,14 @@ export async function registerDefaultAppCapabilities(): Promise<void> {
   await reg('add', cap, '/v', 'ApplicationName', '/d', 'TongZip', '/f');
   await reg('add', cap, '/v', 'ApplicationDescription', '/d', 'TongZip 压缩包打开/解压', '/f');
   const fa = `${cap}\\FileAssociations`;
-  for (const e of EXTS_OPENABLE) {
-    await reg('add', fa, '/v', e, '/d', progidFor(e), '/f');
+  /* 先清空再重建:历史版本登记过 docx/xlsx/jar/war 等非压缩格式,不清掉会一直
+     留在「默认应用」页,让用户误以为 TongZip 能打开文档 */
+  await regQuiet('delete', fa, '/f');
+  /* 只把真正的压缩/归档格式登记为「可设默认」:Office 文档(docx/xlsx/odt/ods/epub)
+     与开发归档(jar/war/ear)不进这个列表,避免用户误把文档双击交给压缩软件 */
+  for (const e of ASSOC_EXTS) {
+    /* 值名必须是带点的扩展名(.7z),否则系统「默认应用」页不认这条登记 */
+    await reg('add', fa, '/v', `.${e}`, '/d', progidFor(e), '/f');
   }
   // RegisteredApplications 的值是相对本 hive 的 Capabilities 子键路径
   await reg('add', 'HKCU\\Software\\RegisteredApplications', '/v', 'TongZip', '/d', 'Software\\TongZip\\Capabilities', '/f');
@@ -282,11 +315,79 @@ async function unregisterDefaultAppCapabilities(): Promise<void> {
   await regQuiet('delete', 'HKCU\\Software\\TongZip\\Capabilities', '/f');
 }
 
+/**
+ * 默认程序关联状态:逐个扩展名读 UserChoice\ProgId,看是否已经指向本应用。
+ * Windows 不允许程序静默写 UserChoice(哈希保护),所以这里只做「如实展示」,
+ * 让用户知道还差哪些格式,配合系统设置页的「设置默认值」一次点完。
+ */
+export async function associationStatus(): Promise<AssociationStatus> {
+  const associated: string[] = [];
+  const missing: string[] = [];
+  for (const e of ASSOC_EXTS) {
+    const progId = progidFor(`.${e}`);
+    let ok = false;
+    try {
+      /* 有 UserChoice 时以它为准(哈希保护,别人写了就轮不到旧式关联) */
+      const { stdout } = await run(REG, ['query', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${e}\\UserChoice`, '/v', 'ProgId'], { windowsHide: true });
+      ok = stdout.includes(progId);
+    } catch {
+      /* 没有 UserChoice:看旧式关联(设置页点芯片就是写这个) */
+      try {
+        const { stdout } = await run(REG, ['query', `${ROOT}\\.${e}`, '/ve'], { windowsHide: true });
+        ok = stdout.includes(progId);
+      } catch { ok = false; }
+    }
+    if (ok) associated.push(e); else missing.push(e);
+  }
+  return { total: ASSOC_EXTS.length, exts: [...ASSOC_EXTS], associated, missing };
+}
+
+/**
+ * 把单个扩展名关联到 TongZip(设置页点某个格式芯片时调用)。
+ * 做法:写旧式关联(`HKCU\Software\Classes\.ext` 默认值 = 本应用 ProgID + OpenWithProgids)。
+ * 若该格式已被别人的 UserChoice 锁定(哈希保护),旧式关联不会生效,此时返回 locked 由 UI 提示。
+ */
+export async function setAssociation(ext: string): Promise<{ locked: boolean; current?: string }> {
+  const e = ext.replace(/^\./, '').toLowerCase();
+  if (!ARCHIVE_EXTS_OPENABLE.includes(e) && !ARCHIVE_EXTS_SYS_ONLY.includes(e)) {
+    throw new Error(`不支持的格式:${ext}`);
+  }
+  const cmd0 = launcher();
+  const progId = progidFor(`.${e}`);
+  await writeProgid(`.${e}`, cmd0); // 确保 ProgID / 图标 / 打开命令存在
+  await reg('add', `${ROOT}\\.${e}`, '/ve', '/d', progId, '/f');
+  await reg('add', `${ROOT}\\.${e}\\OpenWithProgids`, '/v', progId, '/t', 'REG_NONE', '/f');
+  try {
+    const { stdout } = await run(REG, ['query', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${e}\\UserChoice`, '/v', 'ProgId'], { windowsHide: true });
+    const cur = (stdout.match(/ProgId\s+REG_SZ\s+(\S+)/) || [])[1] ?? '';
+    if (cur && !cur.toLowerCase().startsWith('tongzip')) return { locked: true, current: cur };
+  } catch { /* 没有 UserChoice:旧式关联直接生效 */ }
+  return { locked: false };
+}
+
+/** 取消单个扩展名与 TongZip 的关联(设置页再次点击已关联的芯片时调用) */
+export async function clearAssociation(ext: string): Promise<void> {
+  const e = ext.replace(/^\./, '').toLowerCase();
+  const progId = progidFor(`.${e}`);
+  /* 1) UserChoice 指向本应用时整键删除,交给系统默认 */
+  try {
+    const { stdout } = await run(REG, ['query', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${e}\\UserChoice`, '/v', 'ProgId'], { windowsHide: true });
+    if (stdout.includes(progId)) await regQuiet('delete', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${e}\\UserChoice`, '/f');
+  } catch { /* 没有 UserChoice */ }
+  /* 2) 旧式关联默认值 */
+  try {
+    const { stdout } = await run(REG, ['query', `${ROOT}\\.${e}`, '/ve'], { windowsHide: true });
+    if (stdout.includes(progId)) await regQuiet('delete', `${ROOT}\\.${e}`, '/ve', '/f');
+  } catch { /* 键不存在 */ }
+  /* 3) 「打开方式」登记 */
+  await regQuiet('delete', `${ROOT}\\.${e}\\OpenWithProgids`, '/v', progId, '/f');
+}
+
 /** 任一键位存在即视为已集成(菜单项可能全被勾掉,但 openWith 仍在) */
 export async function shellStatus(): Promise<boolean> {
   const probes = [
     `${ROOT}\\*\\shell\\TongZip`,
-    `${ROOT}\\.7z\\shell\\TongZip`,
+    `${ROOT}\\SystemFileAssociations\\.7z\\shell\\TongZipExtract`,
     `${ROOT}\\${progidFor('.7z')}`,
   ];
   for (const p of probes) {

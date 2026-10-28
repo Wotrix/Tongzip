@@ -10,20 +10,20 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import type {
-  AppAbout, ArchiveFile, CompressJob, ExtractJob, ExtractStart, FolderEntry, IpcResult, LaunchPayload,
+  AppAbout, ArchiveFile, CompressJob, ConflictChoice, ConflictRequest, ExtractJob, ExtractStart, FolderEntry, IpcResult, LaunchPayload,
   ProgressEvent, ScanProgress, Settings, UpdateCheck,
 } from '../shared/types';
 import { ERR, isArchiveExt, tokenToFormat } from '../shared/types';
 import {
   EngineError, cancelTask, configureGuard, configureTxnJournal, defaultOutputFor, detectEngine, extractConflicts, extractSingleToTemp,
   inferFormat, isArchivePath, listArchive, pauseTask, preflightCompress, assertZipPw, previewEntry, quickExtractDest, recoverStaleTransactions,
-  smartExtractDest,
+  smartExtractDest, fullEngineInfo, sweepStaleTxnTmp,
   runCompress, runDelete, runExtract, runTest, totalSize,
 } from './engine';
 import {
   backfillTaskPaths, clearTaskHistory, configureTaskHistory, flushTaskHistory, getTaskHistory, loadTaskHistory, observeTaskEvent, removeTaskHistory,
 } from './history';
-import { installShell, registerDefaultAppCapabilities, shellStatus, uninstallShell } from './shell';
+import { installShell, associationStatus, clearAssociation, registerDefaultAppCapabilities, setAssociation, shellStatus, uninstallShell } from './shell';
 import { checkForUpdate, initUpdater, installUpdate, scheduleStartupCheck } from './updater';
 
 /* ------------------------------------------------------------------ */
@@ -46,7 +46,7 @@ interface TaskPaths { archive?: string; output?: string; dest?: string }
 const taskPaths = new Map<string, TaskPaths>();
 let pendingPayload: LaunchPayload | null = null;
 /** 直启载荷:只执行任务并弹任务窗,主界面保持隐藏(需要用户决策时才显示) */
-const DIRECT_ARCHIVE_FLAGS = new Set(['--extract', '--smart-extract', '--extract-here']);
+const DIRECT_ARCHIVE_FLAGS = new Set(['--extract', '--smart-extract', '--extract-here', '--extract-to']);
 /** 主窗是否已显示过:直启模式下任务窗关闭时据此决定是否退出进程,避免留下看不见的常驻进程 */
 let mainShown = false;
 
@@ -122,7 +122,7 @@ const store = {
 /* 命令行解析(shell 右键菜单 / 双击关联进入这里)                       */
 /* ------------------------------------------------------------------ */
 
-const OWN_SWITCHES = new Set(['--compress-as', '--compress-dialog', '--extract', '--smart-extract', '--extract-here', '--extract-dialog', '--open']);
+const OWN_SWITCHES = new Set(['--compress-as', '--compress-dialog', '--extract', '--smart-extract', '--extract-here', '--extract-to', '--extract-dialog', '--open']);
 
 function parseArgv(argv: string[]): LaunchPayload | null {
   /* 不能直接 slice:dev 下 second-instance 的 argv 会被 Electron 注入额外开关(--allow-file-access…)
@@ -167,6 +167,11 @@ function parseArgv(argv: string[]): LaunchPayload | null {
   if (extractHereIdx >= 0) {
     const target = tryPath(args[extractHereIdx + 1]);
     if (target) return { kind: 'archive', paths: [target, '--extract-here'] };
+  }
+  const extractToIdx = switchOf('extract-to');
+  if (extractToIdx >= 0) {
+    const target = tryPath(args[extractToIdx + 1]);
+    if (target) return { kind: 'archive', paths: [target, '--extract-to'] };
   }
   const extractDialogIdx = switchOf('extract-dialog');
   if (extractDialogIdx >= 0) {
@@ -317,18 +322,7 @@ function openTaskWindow(): void {
   taskWin.once('ready-to-show', () => taskWin?.show());
   taskWin.on('closed', () => {
     taskWin = null;
-    /* 直启模式(右键直接压缩/解压)下主窗从未亮过:任务窗一关就没有可见界面了,
-       直接退出进程,避免留下一个用户看不见也关不掉的常驻进程。
-       用 exit 而不是 quit:quit 会再走一遍窗口关闭链(主窗 close 回调里也有 quit),隐藏窗口场景下会互相踩。 */
-    if (!mainShown) {
-      /* 隐藏主窗时直接 exit/quit 会让 Chromium 崩(实测 0xC0000409):
-         先落盘、再把残留的隐藏主窗销毁,由 window-all-closed 走正常退出 */
-      setTimeout(() => {
-        flushSettings();
-        flushTaskHistory();
-        if (win && !win.isDestroyed()) win.destroy();
-      }, 150);
-    }
+    maybeQuitWhenHidden();
   });
   if (DEV_URL) {
     void taskWin.loadURL(`${DEV_URL}${DEV_URL.includes('?') ? '&' : '?'}window=task`);
@@ -337,9 +331,68 @@ function openTaskWindow(): void {
   }
 }
 
+/** 直启模式(右键直接压缩/解压)下所有小窗都关了、主窗又从未亮过:
+ *  先落盘、再销毁隐藏主窗,由 window-all-closed 走正常退出,避免留下看不见的常驻进程。
+ *  (隐藏主窗时直接 exit/quit 会让 Chromium 崩,实测 0xC0000409) */
+function maybeQuitWhenHidden(): void {
+  if (mainShown) return;
+  if (taskWin && !taskWin.isDestroyed()) return;
+  if (conflictWin && !conflictWin.isDestroyed()) return;
+  setTimeout(() => {
+    if (mainShown) return;
+    if (taskWin && !taskWin.isDestroyed()) return;
+    if (conflictWin && !conflictWin.isDestroyed()) return;
+    flushSettings();
+    flushTaskHistory();
+    if (win && !win.isDestroyed()) win.destroy();
+  }, 150);
+}
+
+/** 解压冲突上下文 + 独立冲突窗口(?window=conflict):只弹这个小窗,不亮主界面 */
+let conflictWin: BrowserWindow | null = null;
+let conflictReq: ConflictRequest | null = null;
+
+function openConflictWindow(req: ConflictRequest): void {
+  conflictReq = req;
+  if (conflictWin && !conflictWin.isDestroyed()) {
+    conflictWin.webContents.reload(); // 重新拉一次上下文
+    conflictWin.show();
+    conflictWin.focus();
+    return;
+  }
+  conflictWin = new BrowserWindow({
+    width: 500,
+    height: 560,
+    show: false,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    title: 'TongZip 解压冲突',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1b22' : '#ffffff',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  conflictWin.once('ready-to-show', () => conflictWin?.show());
+  conflictWin.on('closed', () => {
+    conflictWin = null;
+    conflictReq = null;
+    maybeQuitWhenHidden();
+  });
+  if (DEV_URL) {
+    void conflictWin.loadURL(`${DEV_URL}${DEV_URL.includes('?') ? '&' : '?'}window=conflict`);
+  } else {
+    void conflictWin.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query: { window: 'conflict' } });
+  }
+}
+
 /** 菜单结构版本:新增菜单项/改了注册表结构(AppliesTo、直启命令)时 +1,
  *  启动发现落盘版本落后就重写一次注册表,让老用户升级后无需手动点「重新注册」 */
-const SHELL_MENU_VERSION = 2;
+const SHELL_MENU_VERSION = 8;
 
 /** 直启载荷:解压三项 + 带格式 token 的压缩(--compress-as)。
  *  「打开」「压缩选项…」「解压到…」都要界面,不算直启。 */
@@ -654,19 +707,37 @@ function installIpc(): void {
   ipcMain.handle('tz:shell-status', async () => ok({ installed: await shellStatus() }));
   ipcMain.handle('tz:shell-install', wrap(async () => {
     await installShell(store.raw.contextMenu);
+    await registerDefaultAppCapabilities();
     store.set('shellIntegration', true);
     store.set('shellMenuVersion', SHELL_MENU_VERSION);
   }));
   ipcMain.handle('tz:shell-uninstall', wrap(async () => { await uninstallShell(); store.set('shellIntegration', false); }));
   /* 菜单选项变化/项目路径变更后按当前选项重新注册 */
   ipcMain.handle('tz:shell-refresh', wrap(async () => {
-    if (store.raw.shellIntegration) await installShell(store.raw.contextMenu);
+    if (store.raw.shellIntegration) {
+      await installShell(store.raw.contextMenu);
+      await registerDefaultAppCapabilities();
+    }
     store.set('shellMenuVersion', SHELL_MENU_VERSION);
   }));
 
   /* 打开 Windows「设置 ▸ 默认应用」(TongZip 条目优先,失败逐级降级) */
   ipcMain.handle('tz:open-default-apps', wrap(async () => {
     await openDefaultAppsSettings();
+  }));
+  /* 默认程序关联状态:已关联 / 未关联的扩展名(只读,不做任何静默改写) */
+  ipcMain.handle('tz:assoc-status', wrap(() => associationStatus()));
+  /* 单个格式设为默认(设置页点芯片):旧式关联,被他人 UserChoice 锁定时返回 locked */
+  ipcMain.handle('tz:assoc-set', wrap((ext: string) => setAssociation(ext)));
+  /* 取消单个格式关联(再点一次已关联的芯片) */
+  ipcMain.handle('tz:assoc-clear', wrap((ext: string) => clearAssociation(ext)));
+  /* 完整引擎(解 rar/iso)状态:设置页展示当前用的是哪个 7z.exe */
+  ipcMain.handle('tz:engine-full', wrap(() => fullEngineInfo()));
+  /* 打开安装目录:设置页「存储位置」右侧按钮 */
+  ipcMain.handle('tz:open-app-dir', wrap(async () => {
+    const dir = path.dirname(app.getPath('exe'));
+    const err = await shell.openPath(dir);
+    if (err) throw new EngineError(ERR.OPEN_FAILED, err);
   }));
 
   /* 设为默认:先把 TongZip 登记进可选应用(写 Capabilities + RegisteredApplications),
@@ -699,6 +770,27 @@ function installIpc(): void {
   ipcMain.handle('tz:win-show-main', () => { showMainWindow(); return true; });
   /* 任务窗口:打开/唤回 + 进行中任务快照(晚开的窗口回放)+ 路径登记(打开位置) */
   ipcMain.handle('tz:task-window-open', () => { openTaskWindow(); return true; });
+  /* 解压冲突:独立小窗(不亮主界面);用户选完由主进程直接起任务,不回到主界面 */
+  ipcMain.handle('tz:conflict-open', (_e, req: ConflictRequest) => { openConflictWindow(req); return true; });
+  ipcMain.handle('tz:conflict-context', () => conflictReq);
+  ipcMain.handle('tz:conflict-cancel', () => {
+    conflictReq = null;
+    if (conflictWin && !conflictWin.isDestroyed()) conflictWin.close();
+    return true;
+  });
+  /* 注意 wrap 已经剥掉了 IPC event,这里的第一个形参就是 choice */
+  ipcMain.handle('tz:conflict-submit', wrap(async (choice: ConflictChoice) => {
+    const req = conflictReq;
+    if (!req) return;
+    conflictReq = null;
+    const job: ExtractJob = { archive: req.archive, dest: req.dest, entries: req.entries, overwrite: choice, password: req.password };
+    openTaskWindow();
+    const r = await runExtract(job, send);
+    const paths: TaskPaths = { archive: req.archive, dest: req.dest.replace(/\\/g, '/') };
+    taskPaths.set(r.taskId, paths);
+    backfillTaskPaths(r.taskId, paths);
+    if (conflictWin && !conflictWin.isDestroyed()) conflictWin.close();
+  }));
   ipcMain.handle('tz:task-snapshot', () => [...taskFeed.values()]);
   ipcMain.handle('tz:task-paths', () => Object.fromEntries(taskPaths));
   ipcMain.handle('tz:task-path-set', (_e, taskId: string, p: TaskPaths) => {
@@ -838,6 +930,7 @@ if (isWin && process.argv.includes('--uninstall-shell')) {
        按版本号只重写一次,不必让用户手动点「重新注册」 */
     if (store.raw.shellIntegration && (store.raw.shellMenuVersion ?? 0) < SHELL_MENU_VERSION) {
       void installShell(store.raw.contextMenu)
+        .then(() => registerDefaultAppCapabilities()) // 顺带重建默认应用登记(格式清单可能变过)
         .then(() => store.set('shellMenuVersion', SHELL_MENU_VERSION))
         .catch(() => undefined);
     }
@@ -847,7 +940,16 @@ if (isWin && process.argv.includes('--uninstall-shell')) {
     // 引擎预热(失败不阻塞 UI,渲染层会引导用户处理)
     if (!direct) void detectEngine(store.get('enginePath') as string | null).catch(() => undefined);
     // 临时目录回收放在首帧之后,不拖慢启动
-    setTimeout(gcTempDir, 3000);
+    setTimeout(() => {
+      gcTempDir();
+      /* ISS-15:临时目录与上次事务涉及目录里 >24h 且未被占用的 .tztmp/.tzbak 残留静默清掉;
+         刚崩溃(未过 24h)的那部分由 recoverStaleTransactions 的 journal 记录兜底重试 */
+      sweepStaleTxnTmp([
+        path.join(os.tmpdir(), 'TongZip'),
+        app.getPath('userData'),
+        ...txnRecovery.dirs,
+      ]);
+    }, 3000);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) win = createWindow();

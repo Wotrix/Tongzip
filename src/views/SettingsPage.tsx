@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import type { AccentKey, AppAbout, ArchiveFormat, ContextMenuSettings, EngineInfo, Settings, UpdateCheck } from '@shared/types';
+import type { AccentKey, AppAbout, ArchiveFormat, AssociationStatus, ContextMenuSettings, EngineInfo, Settings, UpdateCheck } from '@shared/types';
 import { useToast } from '../components/ui';
 import { IconAuto, IconSun, IconMoon, IconWarn, IconLock, IconHome, IconClock, IconArchive, IconFolderOpen, IconExtract, IconRefresh, IconInfo, IconCode, IconSettings, IconProperties, IconFile, IconLink, IconPointer } from '../components/icons';
 import AppLogo from '../components/AppLogo';
@@ -18,12 +18,12 @@ import { cn } from '@/lib/utils';
 
 /* —— 分类导航(参考图七类 + 底部「关于」入口) —— */
 const CATS = [
-  { id: 'general', label: '常规设置', icon: IconSettings, desc: '配置 TongZip 的基本行为和默认选项，让你的压缩解压体验更高效。' },
-  { id: 'compress', label: '解压缩设置', icon: IconArchive, desc: '新建压缩包的默认格式与等级，以及双击压缩包的行为、密码记忆策略。' },
-  { id: 'assoc', label: '文件关联', icon: IconLink, desc: '把 TongZip 设为压缩包文件的默认打开程序。' },
-  { id: 'context', label: '右键菜单', icon: IconPointer, desc: '接入资源管理器右键菜单，自定义菜单里的命令项。' },
-  { id: 'appearance', label: '外观设置', icon: IconSun, desc: '主题与强调色——点选即时生效并保存。' },
-  { id: 'advanced', label: '高级设置', icon: IconProperties, desc: '压缩引擎状态与设置存储位置。' },
+  { id: 'general', label: '常规设置', icon: IconSettings, desc: '基本行为与默认选项。' },
+  { id: 'compress', label: '解压缩设置', icon: IconArchive, desc: '压缩默认值与解压行为。' },
+  { id: 'assoc', label: '文件关联', icon: IconLink, desc: '设为压缩包默认程序。' },
+  { id: 'context', label: '右键菜单', icon: IconPointer, desc: '资源管理器右键菜单项。' },
+  { id: 'appearance', label: '外观设置', icon: IconSun, desc: '主题与强调色。' },
+  { id: 'advanced', label: '高级设置', icon: IconProperties, desc: '引擎与设置存储。' },
 ] as const;
 type CatId = typeof CATS[number]['id'] | 'about';
 
@@ -52,17 +52,17 @@ const LEVELS = [
 /** 右键菜单自定义项(参考 Bandizip):[设置键, 菜单里显示的名称, 补充说明] */
 const CM_EXTRACT: [keyof ContextMenuSettings, string, string][] = [
   ['open', '打开', '浏览压缩包内容'],
-  ['smartExtract', '智能解压', '单个根目录/单文件直接解到当前目录,散文件自动建同名文件夹'],
-  ['extractTo', '解压到同名文件夹', '一键解压,自动建目录'],
-  ['extractHere', '解压到当前文件夹', '文件直接铺在压缩包所在目录'],
-  ['extractDialog', '解压到…', '弹出对话框选择去向'],
-  ['openWith', '加入压缩包「打开方式」', '双击 .7z 等无默认程序的压缩包时用 TongZip 打开'],
+  ['smartExtract', '智能解压', '按包内结构自动选落点'],
+  ['extractTo', '解压到同名文件夹', '自动建目录'],
+  ['extractHere', '解压到当前文件夹', '文件铺在包所在目录'],
+  ['extractDialog', '解压到…', '选目标文件夹'],
+  ['openWith', '加入压缩包「打开方式」', '双击时用 TongZip 打开'],
 ];
 const CM_COMPRESS: [keyof ContextMenuSettings, string, string][] = [
   ['compress7z', '压缩为 7z', ''],
   ['compressZip', '压缩为 ZIP', ''],
   ['compressTarGz', '压缩为 tar.gz', ''],
-  ['compressDialog', '压缩选项…', '打开对话框,可选格式/等级/密码'],
+  ['compressDialog', '新建压缩包…', '含格式/等级/密码;空白处右键也可'],
 ];
 
 /* —— 关于页常量:仓库名以远程 origin 为准,邮箱是对外唯一反馈地址 —— */
@@ -121,6 +121,8 @@ export default function SettingsPage() {
   const [s, setS] = useState<Settings | null>(null);         // 当前设置(改动即时落盘)
   const shellTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [shellOn, setShellOn] = useState(false);
+  const [assoc, setAssoc] = useState<AssociationStatus | null>(null);
+  const [assocBusy, setAssocBusy] = useState(false);
   const [engine, setEngine] = useState<EngineInfo | null>(null);
   const [engineErr, setEngineErr] = useState<string | null>(null);
   const [about, setAbout] = useState<AppAbout | null>(null);
@@ -150,6 +152,19 @@ export default function SettingsPage() {
 
   /* 离开设置页时别把待执行的注册表重写挂空 */
   useEffect(() => () => { if (shellTimer.current) clearTimeout(shellTimer.current); }, []);
+
+  /* 进入「文件关联」时查一次默认程序状态(只读,不改任何关联) */
+  useEffect(() => {
+    if (cat !== 'assoc' || assoc) return;
+    let cancelled = false;
+    setAssocBusy(true);
+    void window.tz.assocStatus().then((r) => {
+      if (cancelled) return;
+      setAssocBusy(false);
+      if (r.ok) setAssoc(r.data);
+    });
+    return () => { cancelled = true; };
+  }, [cat, assoc]);
 
   if (!s) return null;
 
@@ -197,11 +212,41 @@ export default function SettingsPage() {
     else toast('在「默认应用」页选中 TongZip,再将压缩包扩展名指定为它');
   };
 
-  /** 一键设为默认:先把 TongZip 登记进系统可选应用,再跳到默认应用页供用户确认 */
+  /** 重新检查默认程序关联状态 */
+  const loadAssoc = async () => {
+    setAssocBusy(true);
+    const r = await window.tz.assocStatus();
+    setAssocBusy(false);
+    if (r.ok) setAssoc(r.data); else toast(r.message, 'err');
+  };
+
+  /** 点单个格式芯片:未关联→设为默认;已关联→再点一次取消 */
+  const setOne = async (ext: string) => {
+    if (assoc?.associated.includes(ext)) {
+      const r = await window.tz.clearAssoc(ext);
+      if (!r.ok) { toast(r.message, 'err'); return; }
+      toast(`.${ext} 已取消关联`);
+      void loadAssoc();
+      return;
+    }
+    const r = await window.tz.setAssoc(ext);
+    if (!r.ok) { toast(r.message, 'err'); return; }
+    if (r.data.locked) {
+      toast(`.${ext} 已被其他程序占用,需在系统设置里改`, 'err');
+      void window.tz.openDefaultApps();
+      return;
+    }
+    toast(`.${ext} 已设为 TongZip`);
+    void loadAssoc();
+  };
+
+  /** 一键设为默认:先把 TongZip 登记进系统可选应用(写 Capabilities + RegisteredApplications),
+   *  再直达系统「默认应用 ▸ TongZip」;用户在那里点一次「设置默认值」即可把所有支持格式交给 TongZip。 */
   const setAsDefault = async () => {
     const r = await window.tz.setDefaultApp();
     if (!r.ok) { toast(r.message, 'err'); return; }
-    toast('已登记 TongZip,在弹出的「默认应用」页把压缩包格式选为它即可');
+    toast('已打开系统设置:TongZip 页面点一次「设置默认值」即可全部关联', 'ok');
+    setTimeout(() => { void loadAssoc(); }, 4000);
   };
 
   /** 打开外部链接/邮件:主进程白名单仅 http/https/mailto */
@@ -306,9 +351,9 @@ export default function SettingsPage() {
               <section className={SEC_CARD}>
                 <header className={SEC_HEAD}>常规选项</header>
                 <div className={SEC_ROWS}>
-                  <Row icon={<IconHome />} title="首页显示「最近打开」" sub="在首页顶部展示最近打开过的压缩包。"
+                  <Row icon={<IconHome />} title="首页显示「最近打开」"
                     right={<Switch checked={s.showRecentOpen} onCheckedChange={() => patch({ showRecentOpen: !s.showRecentOpen })} />} />
-                  <Row icon={<IconClock />} title="首页显示「最近任务」" sub="在首页底部展示进行中与最近完成的任务。"
+                  <Row icon={<IconClock />} title="首页显示「最近任务」"
                     right={<Switch checked={s.showRecentTasks} onCheckedChange={() => patch({ showRecentTasks: !s.showRecentTasks })} />} />
                 </div>
               </section>
@@ -319,12 +364,12 @@ export default function SettingsPage() {
               <section className={SEC_CARD}>
                 <header className={SEC_HEAD}>压缩默认值</header>
                 <div className={SEC_ROWS}>
-                  <Row icon={<IconArchive />} title="默认压缩格式" sub="新建压缩包对话框默认使用的格式。" stack
+                  <Row icon={<IconArchive />} title="默认压缩格式" sub="新建时默认。" stack
                     right={<Select value={s.defaultFormat} onValueChange={(v) => patch({ defaultFormat: v as ArchiveFormat })}>
                       <SelectTrigger className="max-w-[320px]"><SelectValue /></SelectTrigger>
                       <SelectContent>{FORMATS.map((f) => <SelectItem key={f.v} value={f.v}>{f.label}</SelectItem>)}</SelectContent>
                     </Select>} />
-                  <Row icon={<IconProperties />} title="默认压缩等级" sub="从右键菜单指定格式时以菜单为准。" stack
+                  <Row icon={<IconProperties />} title="默认压缩等级" sub="右键指定格式时以菜单为准。" stack
                     right={<Select value={String(s.defaultLevel)} onValueChange={(v) => patch({ defaultLevel: Number(v) })}>
                       <SelectTrigger className="max-w-[320px]"><SelectValue /></SelectTrigger>
                       <SelectContent>{LEVELS.map((l) => <SelectItem key={l.v} value={String(l.v)}>{l.label}</SelectItem>)}</SelectContent>
@@ -335,7 +380,7 @@ export default function SettingsPage() {
               <section className={SEC_CARD}>
                 <header className={SEC_HEAD}>解压行为</header>
                 <div className={SEC_ROWS}>
-                  <Row icon={<IconFolderOpen />} title="双击压缩包时" sub="选择双击压缩包后默认的操作方式(资源管理器 / 文件列表打开)。" stack
+                  <Row icon={<IconFolderOpen />} title="双击压缩包时" sub="双击后的动作。" stack
                     right={
                       <div className="seg">
                         {([['open', '打开压缩包', IconFolderOpen], ['quickExtract', '快速解压', IconExtract], ['extractDialog', '询问去向', IconInfo]] as const).map(([v, label, Ico]) => (
@@ -343,7 +388,7 @@ export default function SettingsPage() {
                         ))}
                       </div>
                     } />
-                  <Row icon={<IconLock />} title="记住本次会话密码" sub="用于同一压缩包的重复读取,关闭应用后清除。"
+                  <Row icon={<IconLock />} title="记住本次会话密码" sub="会话内有效,退出即清空。"
                     right={<Switch checked={s.rememberPassword} onCheckedChange={() => patch({ rememberPassword: !s.rememberPassword })} />} />
                 </div>
               </section>
@@ -352,15 +397,45 @@ export default function SettingsPage() {
 
             {cat === 'assoc' && (
               <section className={SEC_CARD}>
-                <header className={SEC_HEAD}>系统关联</header>
+                <header className={SEC_HEAD}>默认程序</header>
                 <div className={SEC_ROWS}>
-                  <Row icon={<IconLink />} title="默认应用" sub="Windows 限制第三方应用不能静默改默认关联。点「设为默认」会把 TongZip 登记进系统可选应用并打开设置页,把 .7z/.zip 等压缩包选为它,之后双击即可直接浏览。" stack
+                  <Row icon={<IconLink />} title="把 TongZip 设为压缩包默认程序" stack
+                    sub={assoc
+                      ? `已关联 ${assoc.associated.length} / ${assoc.total} 个格式。`
+                      : (assocBusy ? '正在检查关联状态…' : '点按钮登记为可选程序。')}
                     right={
                       <div className="flex items-center gap-2">
-                        <Button size="sm" className="h-[30px] px-[13px] text-xs" onClick={() => void setAsDefault()}>设为默认压缩包程序</Button>
-                        <Button variant="ghost" size="sm" className="h-[30px] px-[11px] text-xs font-normal" onClick={() => void openDefaultApps()}>仅打开系统设置</Button>
+                        <Button size="sm" className="h-[30px] px-[13px] text-xs" onClick={() => void setAsDefault()}>一键设为默认</Button>
+                        <Button variant="ghost" size="sm" className="h-[30px] px-[11px] text-xs font-normal" disabled={assocBusy} onClick={() => void loadAssoc()}>
+                          {assocBusy ? '检查中…' : '重新检查'}
+                        </Button>
                       </div>
                     } />
+                  {assoc && (
+                    <div className="px-[24px] pb-[18px] pt-[2px]">
+                      <div className="grid grid-cols-8 gap-1.5">
+                        {assoc.exts.map((ext) => {
+                          const ok = assoc.associated.includes(ext);
+                          return (
+                            <button key={ext} type="button" onClick={() => void setOne(ext)}
+                              title={ok ? '点击取消关联' : '点击设为默认'}
+                              className={cn(
+                                'h-[26px] place-self-stretch rounded-[7px] border text-center text-[11.5px] leading-[24px] tabular-nums transition-colors',
+                                ok
+                                  ? 'border-primary/40 text-primary'
+                                  : 'border-border bg-secondary/50 text-muted-foreground/70 hover:border-primary/40 hover:text-primary',
+                              )}>
+                              {ext}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="mt-[12px] flex items-center gap-4 text-[11.5px] text-muted-foreground">
+                        <span className="flex items-center gap-[6px]"><i className="size-[7px] rounded-full bg-primary" />已关联 {assoc.associated.length} 个</span>
+                        <span className="flex items-center gap-[6px]"><i className="size-[7px] rounded-full bg-border" />未关联 {assoc.missing.length} 个</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </section>
             )}
@@ -369,14 +444,14 @@ export default function SettingsPage() {
               <section className={SEC_CARD}>
                 <header className={SEC_HEAD}>资源管理器右键菜单</header>
                 <div className={SEC_ROWS}>
-                  <Row icon={<IconPointer />} title="接入右键菜单" sub="写入当前用户注册表(HKCU),无需管理员权限;下方选项可随时增减菜单项。"
+                  <Row icon={<IconPointer />} title="接入右键菜单" sub="写入当前用户注册表,无需管理员权限。"
                     right={<Switch checked={shellOn} onCheckedChange={() => void toggleShell()} />} />
                   <div className={cn('px-[24px] py-[16px] transition-opacity', !shellOn && 'opacity-50')}>
                     {cmGroup('文件与文件夹上的菜单', CM_COMPRESS)}
                     {cmGroup('压缩包上的菜单', CM_EXTRACT)}
                     <div className="mt-[16px] flex items-center gap-2.5">
                       <Button variant="ghost" size="sm" className="h-[27px] px-[9px] text-xs font-normal" disabled={!shellOn} onClick={() => void reRegister()}>按当前选项重新注册</Button>
-                      <span className="note">项目移动位置或菜单没变化时,点一下刷新注册。</span>
+                      <span className="note">菜单没刷新时点一下。</span>
                     </div>
                   </div>
                 </div>
@@ -425,7 +500,7 @@ export default function SettingsPage() {
                 <section className={SEC_CARD}>
                   <header className={SEC_HEAD}>强调色</header>
                   <div className={SEC_ROWS}>
-                    <Row icon={<IconSettings />} title="品牌强调色" sub="按钮、选中行、进度条与导航高亮都会跟随强调色变化;色块点选即预览。" stack
+                    <Row icon={<IconSettings />} title="品牌强调色" sub="点选即预览。" stack
                       right={
                         <div className="flex gap-[11px]">
                           {ACCENTS.map((a) => {
@@ -454,13 +529,13 @@ export default function SettingsPage() {
                 <section className={SEC_CARD}>
                   <header className={SEC_HEAD}>压缩引擎</header>
                   <div className={SEC_ROWS}>
-                    <Row icon={<IconCode />} title="7za 引擎" stack
-                      sub={engine ? <>7-Zip 内核 {engine.version} · {engine.source === 'bundled' ? '自带' : engine.source === 'system' ? '系统' : '手动'}<span className="note ellipsis block max-w-[440px]">{engine.path}</span>{engineErr && <span className="block text-destructive"><IconWarn className="size-3 align-[-2px]" /> {engineErr}</span>}</> : '未检测到'}
+                    <Row icon={<IconCode />} title="TongZip 引擎"
+                      sub={engine ? '已就绪' : (engineErr ?? '未检测到')}
                       right={
                         <div className="flex gap-1.5">
                           <Button variant="ghost" size="sm" className="h-[27px] px-[9px] text-xs font-normal" onClick={async () => {
                             const r = await window.tz.detectEngine();
-                            if (r.ok) { setEngine(r.data); setEngineErr(null); toast(`引擎就绪:${r.data.version}`); }
+                            if (r.ok) { setEngine(r.data); setEngineErr(null); toast('引擎就绪'); }
                             else setEngineErr(r.message);
                           }}>重新检测</Button>
                           <Button variant="ghost" size="sm" className="h-[27px] px-[9px] text-xs font-normal" onClick={async () => {
@@ -478,7 +553,9 @@ export default function SettingsPage() {
                 <section className={SEC_CARD}>
                   <header className={SEC_HEAD}>设置存储</header>
                   <div className={SEC_ROWS}>
-                    <Row icon={<IconFile />} title="存储位置" sub="%APPDATA% 下的 tongzip-settings.json,不写注册表(右键菜单除外)。" />
+                    <Row icon={<IconFile />} title="存储位置" sub={'%APPDATA%\\TongZip\\tongzip-settings.json'}
+                      right={<Button variant="ghost" size="sm" className="h-[27px] px-[9px] text-xs font-normal"
+                        onClick={() => void window.tz.openAppDir()}>打开安装目录</Button>} />
                   </div>
                 </section>
               </>
@@ -486,7 +563,7 @@ export default function SettingsPage() {
 
             {cat === 'about' && (
               <section className={SEC_CARD}>
-                {/* 品牌头部:位图 logo + 版本号胶囊,沿用首页「轻若竹风」主张 */}
+                {/* 品牌头部:位图 logo + 版本号胶囊 + 品牌主张 */}
                 <div className="flex items-center gap-4 px-[24px] py-[22px]">
                   <AppLogo className="size-[56px]" />
                   <div className="min-w-0">
@@ -496,13 +573,13 @@ export default function SettingsPage() {
                         v{about?.version ?? '—'}
                       </span>
                     </div>
-                    <div className="mt-[3px] text-[12px] text-muted-foreground">轻若竹风,简胜于形。</div>
+                    <div className="mt-[3px] text-[12px] text-muted-foreground">解的舒服,压的安心。</div>
                   </div>
                 </div>
                 <div className={SEC_ROWS}>
                   <Row icon={<IconRefresh />} title="版本更新" sub={<>
-                    当前版本 v{about?.version ?? '—'} · {updateHint}<br />
-                    <span className="text-[11px]">更新源：GitHub Releases（仅安装版支持自动更新，便携版请手动替换）</span>
+                    当前版本 v{about?.version ?? '—'} · {updateHint}
+                    <span className="ml-2 text-[11px]">便携版请手动替换</span>
                   </>}
                     right={
                       <div className="flex items-center gap-1.5">
@@ -522,7 +599,7 @@ export default function SettingsPage() {
                         )}
                       </div>
                     } />
-                  <Row icon={<IconInfo />} title="Bug 反馈" sub="GitHub Issues 可跟进处理进度;涉及私密信息(路径/密码)请发邮件。"
+                  <Row icon={<IconInfo />} title="Bug 反馈" sub="公开问题走 Issue,私密信息发邮件。"
                     right={
                       <div className="flex items-center gap-1.5">
                         <Button variant="ghost" size="sm" className="h-[27px] px-[9px] text-xs font-normal" onClick={() => void openLink(ISSUES_URL)}>提 Issue</Button>
@@ -533,9 +610,8 @@ export default function SettingsPage() {
                     right={<Button variant="ghost" size="sm" className="h-[27px] px-[9px] text-xs font-normal" onClick={() => void openLink(REPO_URL)}>GitHub 仓库</Button>} />
                   <Row icon={<IconFile />} title="运行时与许可" stack
                     sub={<>
-                      Electron {about?.electron ?? '—'} · Chromium {about?.chromium ?? '—'} · Node {about?.node ?? '—'}<br />
-                      捆绑 7-Zip 引擎 (7za.exe) © 伊戈尔·帕夫洛维奇,遵循 GNU LGPL;Electron / React 等依赖遵循各自 MIT 许可。<br />
-                      TongZip 本体为闭源软件,© 2026 Wotrix,保留所有权利。
+                      Electron {about?.electron ?? '—'} · Chromium {about?.chromium ?? '—'} · Node {about?.node ?? '—'}
+                      <span className="block">7-Zip 引擎 © Igor Pavlov (LGPL) · 其余依赖各自许可</span>
                     </>}
                     right={<Button variant="ghost" size="sm" className="h-[27px] px-[9px] text-xs font-normal" onClick={async () => {
                       const text = `TongZip v${about?.version ?? '?'} / Electron ${about?.electron ?? '?'} / Chromium ${about?.chromium ?? '?'} / Node ${about?.node ?? '?'}`;
@@ -558,7 +634,7 @@ export default function SettingsPage() {
           <div className="rounded-[18px] bg-primary/[.06] px-5 py-5">
             <span className="grid size-[42px] place-items-center rounded-[12px] bg-primary/[.14] text-primary"><IconFolderOpen className="size-5" /></span>
             <b className="mt-3.5 block text-[13.5px] font-bold">解压缩，从此更轻松</b>
-            <p className="mt-1.5 text-[11.5px] leading-[1.75] text-muted-foreground">支持多种压缩格式，提供快速解压、文件预览和智能管理功能。</p>
+            <p className="mt-1.5 text-[11.5px] leading-[1.75] text-muted-foreground">多格式 · 快速解压 · 文件预览</p>
           </div>
           <div>
             <div className="text-[12px] font-semibold">支持的格式</div>

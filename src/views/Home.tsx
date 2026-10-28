@@ -78,7 +78,7 @@ export default function Home({ recents, onOpen, onCompress, onCompressFolder, on
         {/* 欢迎区无图标规范:纯文字标题块,左缘与下方快捷卡对齐 */}
         <div className="mb-[22px]">
           <h1 className="text-[22px] font-bold tracking-[.01em] text-foreground">欢迎使用 TongZip</h1>
-          <p className="mt-[5px] text-[13px] text-muted-foreground">压缩、解压与文件管理,在这一处完成。</p>
+          <p className="mt-[5px] text-[13px] text-muted-foreground">压缩、解压、浏览,一处完成。</p>
         </div>
 
         <div className="grid grid-cols-3 gap-3">
@@ -91,7 +91,7 @@ export default function Home({ recents, onOpen, onCompress, onCompressFolder, on
           }}>
             <span className="flex size-[30px] items-center justify-center rounded-[10px] bg-white/[.18] [&_svg]:size-4 [&_svg]:text-primary-foreground"><IconArchive /></span>
             <b className="text-[13.5px] font-semibold">压缩</b>
-            <small className="text-[11.5px] leading-[1.45] opacity-[.78]">选文件或文件夹即压;若选的全是压缩包则自动转为解压</small>
+            <small className="text-[11.5px] leading-[1.45] opacity-[.78]">选文件或文件夹;全选压缩包时自动转解压</small>
           </button>
           <button className={cn(
             'flex flex-col gap-2.5 rounded-[16px] border border-border bg-card p-4 text-left',
@@ -99,7 +99,7 @@ export default function Home({ recents, onOpen, onCompress, onCompressFolder, on
           )} onClick={onExtract}>
             <span className="flex size-[30px] items-center justify-center rounded-[10px] bg-primary/10 [&_svg]:size-4 [&_svg]:text-primary"><IconExtract /></span>
             <b className="text-[13.5px] font-semibold">解压</b>
-            <small className="text-[11.5px] leading-[1.45] text-muted-foreground">选压缩包即解;非压缩包自动转为压缩</small>
+            <small className="text-[11.5px] leading-[1.45] text-muted-foreground">选压缩包;非压缩包自动转压缩</small>
           </button>
           <button className={cn(
             'flex flex-col gap-2.5 rounded-[16px] border border-border bg-card p-4 text-left',
@@ -107,10 +107,10 @@ export default function Home({ recents, onOpen, onCompress, onCompressFolder, on
           )} onClick={onOpenPick}>
             <span className="flex size-[30px] items-center justify-center rounded-[10px] bg-primary/10 [&_svg]:size-4 [&_svg]:text-primary"><IconFolderOpen /></span>
             <b className="text-[13.5px] font-semibold">打开压缩包</b>
-            <small className="text-[11.5px] leading-[1.45] text-muted-foreground">浏览内容,挑选单个文件再解压</small>
+            <small className="text-[11.5px] leading-[1.45] text-muted-foreground">浏览内容,挑选单个文件解压</small>
           </button>
         </div>
-        <p className="mx-0.5 mt-2.5 mb-[30px] text-center text-xs text-muted-foreground">把文件或文件夹拖到窗口任意位置 — 压缩包直接打开,文件转为压缩</p>
+        <p className="mx-0.5 mt-2.5 mb-[30px] text-center text-xs text-muted-foreground">拖文件进来:压缩包打开,文件压缩</p>
 
         {(show.recentOpen || show.recentTasks) && (
         <div className="grid grid-cols-2 gap-[26px]">
@@ -149,7 +149,7 @@ export default function Home({ recents, onOpen, onCompress, onCompressFolder, on
               <button className="ml-auto rounded-[5px] px-[7px] py-0.5 text-[11.5px] font-medium tracking-normal normal-case text-primary transition-colors uppercase-none hover:bg-primary/10" onClick={onSeeAllTasks}>查看全部</button>
             </h3>
             {recentTasks.length === 0 && doneTasks.length === 0 ? (
-              <p className="px-3 py-1.5 text-[12.5px] text-muted-foreground">暂无任务 — 从上方卡片开始第一次压缩。</p>
+              <p className="px-3 py-1.5 text-[12.5px] text-muted-foreground">暂无任务</p>
             ) : (
               <>
                 {recentTasks.map((j) => <RunningCard key={j.taskId} job={j} />)}

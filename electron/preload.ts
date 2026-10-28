@@ -3,7 +3,7 @@
  */
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
-  AppAbout, ArchiveFile, ArchiveInfo, CompressJob, EngineInfo, EntryPreview, ExtractJob, ExtractStart, FolderEntry,
+  AppAbout, ArchiveFile, ArchiveInfo, AssociationStatus, CompressJob, ConflictChoice, ConflictRequest, EngineInfo, EntryPreview, ExtractJob, ExtractStart, FolderEntry,
   IpcResult, LaunchPayload, PersistedTask, ProgressEvent, ScanProgress, Settings, ShellState, TxnRecoveryInfo, UpdateCheck,
 } from '../shared/types';
 
@@ -12,6 +12,10 @@ type Unsub = () => void;
 const api = {
   /* 引擎 */
   detectEngine: (): Promise<IpcResult<EngineInfo>> => ipcRenderer.invoke('tz:engine-detect'),
+  /** 完整引擎(解 rar/iso 用)状态:path=null 表示没找到 */
+  fullEngine: (): Promise<IpcResult<{ path: string | null }>> => ipcRenderer.invoke('tz:engine-full'),
+  /** 用资源管理器打开程序安装目录 */
+  openAppDir: (): Promise<IpcResult<void>> => ipcRenderer.invoke('tz:open-app-dir'),
 
   /* 压缩包 */
   listArchive: (archive: string, password?: string): Promise<IpcResult<ArchiveInfo>> =>
@@ -58,6 +62,12 @@ const api = {
   shellUninstall: (): Promise<IpcResult<void>> => ipcRenderer.invoke('tz:shell-uninstall'),
   shellRefresh: (): Promise<IpcResult<void>> => ipcRenderer.invoke('tz:shell-refresh'),
   openDefaultApps: (): Promise<IpcResult<void>> => ipcRenderer.invoke('tz:open-default-apps'),
+  /** 默认程序关联状态(只读):已关联/未关联的扩展名 */
+  assocStatus: (): Promise<IpcResult<AssociationStatus>> => ipcRenderer.invoke('tz:assoc-status'),
+  /** 单个格式设为默认(点芯片时调用);被他人 UserChoice 锁定时返回 locked */
+  setAssoc: (ext: string): Promise<IpcResult<{ locked: boolean; current?: string }>> => ipcRenderer.invoke('tz:assoc-set', ext),
+  /** 取消单个格式关联(再点一次已关联的芯片) */
+  clearAssoc: (ext: string): Promise<IpcResult<void>> => ipcRenderer.invoke('tz:assoc-clear', ext),
   setDefaultApp: (): Promise<IpcResult<void>> => ipcRenderer.invoke('tz:shell-set-default'),
 
   /* 关于页 */
@@ -78,6 +88,11 @@ const api = {
   winPin: (): Promise<boolean> => ipcRenderer.invoke('tz:win-pin'),
   /** 直启流程需要用户决策(密码/冲突/错误提示)时把主窗亮出来 */
   showMainWindow: (): Promise<boolean> => ipcRenderer.invoke('tz:win-show-main'),
+  /* 解压冲突:独立小窗(不亮主界面),选完由主进程直接起任务 */
+  openConflictWindow: (req: ConflictRequest): Promise<boolean> => ipcRenderer.invoke('tz:conflict-open', req),
+  conflictContext: (): Promise<ConflictRequest | null> => ipcRenderer.invoke('tz:conflict-context'),
+  conflictSubmit: (choice: ConflictChoice): Promise<void> => ipcRenderer.invoke('tz:conflict-submit', choice),
+  conflictCancel: (): Promise<boolean> => ipcRenderer.invoke('tz:conflict-cancel'),
 
   /* 任务窗口:压缩启动时打开/唤回;晚开窗口用快照回放进行中任务 */
   taskWindowOpen: (): Promise<boolean> => ipcRenderer.invoke('tz:task-window-open'),

@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 import type {
-  AppAbout, ArchiveFile, ArchiveInfo, CompressJob, EngineInfo, EntryPreview, ExtractJob, ExtractStart, FolderEntry,
+  AppAbout, ArchiveFile, ArchiveInfo, AssociationStatus, CompressJob, ConflictChoice, ConflictRequest, EngineInfo, EntryPreview, ExtractJob, ExtractStart, FolderEntry,
   IpcResult, LaunchPayload, PersistedTask, ProgressEvent, ScanProgress, Settings, ShellState, TxnRecoveryInfo, UpdateCheck,
 } from '@shared/types';
 
@@ -9,6 +9,10 @@ declare global {
   interface Window {
     tz: {
       detectEngine(): Promise<IpcResult<EngineInfo>>;
+      /** 完整引擎(解 rar/iso 用)状态:path=null 表示没找到 */
+      fullEngine(): Promise<IpcResult<{ path: string | null }>>;
+      /** 用资源管理器打开程序安装目录 */
+      openAppDir(): Promise<IpcResult<void>>;
       listArchive(archive: string, password?: string): Promise<IpcResult<ArchiveInfo>>;
       scanArchives(): Promise<IpcResult<ArchiveFile[]>>;
       compress(job: CompressJob): Promise<IpcResult<{ taskId: string }>>;
@@ -34,6 +38,12 @@ declare global {
       shellUninstall(): Promise<IpcResult<void>>;
       shellRefresh(): Promise<IpcResult<void>>;
       openDefaultApps(): Promise<IpcResult<void>>;
+      /** 默认程序关联状态(只读):已关联/未关联的扩展名 */
+      assocStatus(): Promise<IpcResult<AssociationStatus>>;
+      /** 单个格式设为默认(点芯片时调用);被他人 UserChoice 锁定时返回 locked */
+      setAssoc(ext: string): Promise<IpcResult<{ locked: boolean; current?: string }>>;
+      /** 取消单个格式关联(再点一次已关联的芯片) */
+      clearAssoc(ext: string): Promise<IpcResult<void>>;
       setDefaultApp(): Promise<IpcResult<void>>;
       aboutInfo(): Promise<IpcResult<AppAbout>>;
       checkUpdate(): Promise<IpcResult<UpdateCheck>>;
@@ -47,6 +57,11 @@ declare global {
       winPin(): Promise<boolean>;
       /** 直启流程需要用户决策(密码/冲突/错误提示)时显示主窗 */
       showMainWindow(): Promise<boolean>;
+      /** 解压冲突:交给主进程弹独立冲突窗口(不亮主界面) */
+      openConflictWindow(req: ConflictRequest): Promise<boolean>;
+      conflictContext(): Promise<ConflictRequest | null>;
+      conflictSubmit(choice: ConflictChoice): Promise<void>;
+      conflictCancel(): Promise<boolean>;
       taskWindowOpen(): Promise<boolean>;
       taskSnapshot(): Promise<ProgressEvent[]>;
       taskPaths(): Promise<Record<string, { archive?: string; output?: string; dest?: string }>>;

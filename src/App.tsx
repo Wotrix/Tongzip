@@ -5,7 +5,7 @@
  * 对话框(压缩/解压/密码/确认)全局唯一,由 Shell 编排。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractJob, JobKind, Settings } from '@shared/types';
+import type { ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractConflict, ExtractJob, JobKind, Settings } from '@shared/types';
 import { ERR, isArchiveExt, tokenToFormat } from '@shared/types';
 import Home from './views/Home';
 import Browser, { type BrowserActions, type NavState } from './views/Browser';
@@ -48,8 +48,8 @@ const revealMain = () => { void window.tz.showMainWindow(); };
  * shellOpened=双击/资源管理器「打开方式」进入 → 目录树默认收起为竖条(不写设置,不影响软件内打开) */
 interface Tab extends Ctx { id: string; dir?: string; shellOpened?: boolean }
 
-/** 解压落点策略:same=同名文件夹 / here=压缩包所在目录 / smart=主进程按包内结构判定 */
-type DestMode = 'same' | 'here' | 'smart';
+/** 解压落点策略:same=同名文件夹 / here=压缩包所在目录 / smart=主进程按包内结构判定 / pick=系统文件夹选择器 */
+type DestMode = 'same' | 'here' | 'smart' | 'pick';
 
 /** Shell 注入给 TabView 的全局能力(对话框/任务/密码复用) */
 interface HostApi {
@@ -85,8 +85,7 @@ function Shell() {
   const [pw, setPw] = useState<{ target: string; error?: string | null; onOk: (pw: string) => Promise<boolean> } | null>(null);
   const [confirm, setConfirm] = useState<{ title: string; body: string; onOk: () => void } | null>(null);
   const [rename, setRename] = useState<{ archive: string; error?: string | null } | null>(null);
-  /* ask 解压预检发现目标同名文件:挂起任务,由模态框让用户决策后按所选模式重发 */
-  const [conflict, setConflict] = useState<{ archive: string; destMode: DestMode; entries: string[]; totalBytes?: number; count: number } | null>(null);
+  /* ask 解压预检发现目标同名文件:交给独立冲突小窗,由主进程在用户选择后启动任务 */
   const [engineWarn, setEngineWarn] = useState<string | null>(null);
   const [recents, setRecents] = useState<string[]>([]);
   /* 各浏览标签的搜索词(提升到 Shell:胶囊标签条常驻搜索框与页内搜索框共用同一状态) */
@@ -287,6 +286,11 @@ function Shell() {
     let dest: string;
     if (destMode === 'here') {
       dest = parentDir(archive).replace(/\//g, '\\');
+    } else if (destMode === 'pick') {
+      /* 「解压到…」直接用系统文件夹选择器,不亮主窗(原生对话框不依赖主窗口) */
+      const picked = await window.tz.pickFolder();
+      if (!picked.ok || !picked.data) return;
+      dest = picked.data.replace(/\//g, '\\');
     } else if (destMode === 'smart') {
       const d = await window.tz.smartDest(archive, pw2);
       if (d.ok) dest = d.data;
@@ -314,8 +318,8 @@ function Shell() {
       return;
     }
     if (r.data.conflicts?.length) {
-      revealMain();
-      setConflict({ archive, destMode, entries, totalBytes, count: r.data.conflicts.length });
+      /* 冲突交给独立小窗处理(不亮主界面),用户选完由主进程直接启动解压 */
+      void window.tz.openConflictWindow({ archive, dest, entries, password: pw2, totalBytes, conflicts: r.data.conflicts });
       return;
     }
     if (!r.data.taskId) return;
@@ -329,7 +333,7 @@ function Shell() {
             await quickExtract(archive, destMode, entries, p, totalBytes, overwrite);
             return true;
           });
-        } else { revealMain(); toast(j.message ?? '解压失败', 'err'); }
+        } else { toast(j.message ?? '解压失败', 'err'); }
       }
     }, { label: basename(archive), path: archive, totalBytes });
     /* 路径登记供任务窗「打开位置」:invoke 返回即写,与 track 注册同时序 */
@@ -347,6 +351,7 @@ function Shell() {
       if (flag === '--auto-extract') await quickExtract(archive, 'same');
       else if (flag === '--smart-extract') await quickExtract(archive, 'smart');
       else if (flag === '--extract-here') await quickExtract(archive, 'here');
+      else if (flag === '--extract-to') await quickExtract(archive, 'pick');
       else if (flag === '--extract-dialog') setExtract({ archive, entries: [] });
       else {
         if (coldStart && !sbTouched.current) setSbHidden(true);
@@ -683,19 +688,6 @@ function Shell() {
           onSubmit={(n) => void doRename(rename.archive, n)}
           onClose={() => setRename(null)}
         />
-      )}
-      {conflict && (
-        <Modal title="目标位置已有同名文件" icon={<IconWarn />} onClose={() => setConflict(null)} width={430}>
-          <p className="mb-[18px] text-[13px] leading-[1.6] text-muted-foreground">
-            解压「{basename(conflict.archive)}」时,目标文件夹中已存在 {conflict.count} 个同名文件。请选择处理方式。
-          </p>
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button variant="outline" size="sm" onClick={() => setConflict(null)}>取消</Button>
-            <Button variant="outline" size="sm" onClick={() => { const c = conflict; setConflict(null); void quickExtract(c.archive, c.destMode, c.entries, undefined, c.totalBytes, 'skip'); }}>跳过已有</Button>
-            <Button variant="outline" size="sm" onClick={() => { const c = conflict; setConflict(null); void quickExtract(c.archive, c.destMode, c.entries, undefined, c.totalBytes, 'rename'); }}>自动重命名</Button>
-            <Button variant="destructive" size="sm" onClick={() => { const c = conflict; setConflict(null); void quickExtract(c.archive, c.destMode, c.entries, undefined, c.totalBytes, 'overwrite'); }}>全部覆盖</Button>
-          </div>
-        </Modal>
       )}
     </div>
   );
