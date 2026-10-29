@@ -13,6 +13,14 @@
 ; package.json build.nsis.deleteAppDataOnUninstall=false 已显式固化该契约,本脚本
 ; 也不得添加任何 RemoveFolderEx/DeleteRegKey 指向 userData 的语句——升级重装后
 ; 设置、历史、最近列表必须保留。卸载器唯一允许触碰的是 HKCU 的 shell 集成键。
+;
+; 安装向导首页:启用标准欢迎页(带左侧品牌栏 installerSidebar)。
+; 不配置 nsis.license —— 7-Zip 许可全文仍随包在 resources\licenses\ 与
+; THIRD-PARTY-NOTICES 中披露,向导首屏留给品牌欢迎页。
+!macro customWelcomePage
+  !insertmacro MUI_PAGE_WELCOME
+!macroend
+
 !macro customUnInit
   ${ifNot} ${isUpdated}
     DetailPrint "TongZip: cleaning shell integration (HKCU)..."
