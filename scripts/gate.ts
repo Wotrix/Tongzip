@@ -83,11 +83,9 @@ function selftest(): void {
 }
 
 function buildAndDist(): void {
-  runChecked('vite build', nodeBin, [viteBin, 'build'], 300_000);
-  /* --publish never:GitHub Actions 环境会检测到 GITHUB_* 变量隐式走发布路径,
-     产物建完后报 "GitHub Personal Access Token is not set" 退出 1(CI 实测);
-     质量门禁只验产物,发布属后续单独动作 */
-  runChecked('electron-builder', nodeBin, [builderCli, '--win', '--publish', 'never'], 900_000);
+  /* 走统一构建脚本:vite build → NSIS 内层 → WinForms 品牌外壳 → 重写 latest.yml。
+     门禁必须验「最终对外发布的那个 exe」,不能只验内层包(外壳才是用户双击的文件) */
+  runChecked('build-installer', nodeBin, [path.join(R, 'scripts', 'build-installer.cjs')], 900_000);
 }
 
 function auditArtifacts(): void {
