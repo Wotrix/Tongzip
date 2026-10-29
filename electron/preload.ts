@@ -91,7 +91,7 @@ const api = {
   /* 解压冲突:独立小窗(不亮主界面),选完由主进程直接起任务 */
   openConflictWindow: (req: ConflictRequest): Promise<boolean> => ipcRenderer.invoke('tz:conflict-open', req),
   conflictContext: (): Promise<ConflictRequest | null> => ipcRenderer.invoke('tz:conflict-context'),
-  conflictSubmit: (choice: ConflictChoice): Promise<void> => ipcRenderer.invoke('tz:conflict-submit', choice),
+  conflictSubmit: (choice: ConflictChoice): Promise<IpcResult<void>> => ipcRenderer.invoke('tz:conflict-submit', choice),
   conflictCancel: (): Promise<boolean> => ipcRenderer.invoke('tz:conflict-cancel'),
 
   /* 任务窗口:压缩启动时打开/唤回;晚开窗口用快照回放进行中任务 */

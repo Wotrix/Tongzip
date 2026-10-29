@@ -289,8 +289,10 @@ async function writeAppIdentity(): Promise<void> {
  */
 export async function registerDefaultAppCapabilities(): Promise<void> {
   const cmd0 = launcher();
-  /* 按后缀独立 ProgID,默认应用页里每个类型显示「TongZip Xx文件」 */
-  for (const e of EXTS_OPENABLE) await writeProgid(e, cmd0);
+  /* ProgID 的创建范围必须覆盖「登记范围」:ASSOC_EXTS 里有 rar/iso/zst/wim 等
+     精简引擎读不了、但完整引擎能读的格式。只登记不建 ProgID 的话,
+     用户在系统「默认应用」里选中 TongZip 后双击会没有打开命令(打不开) */
+  for (const e of ASSOC_EXTS) await writeProgid(`.${e}`, cmd0);
   await writeAppIdentity(); // 绑 AUMID + 图标,否则默认应用页里显示成「Electron」
   const cap = 'HKCU\\Software\\TongZip\\Capabilities';
   await reg('add', cap, '/v', 'ApplicationName', '/d', 'TongZip', '/f');
@@ -337,6 +339,13 @@ export async function associationStatus(): Promise<AssociationStatus> {
         ok = stdout.includes(progId);
       } catch { ok = false; }
     }
+    if (ok) {
+      /* 再确认 ProgID 真的带打开命令:只有登记、没有 command 时双击打不开,
+         不能给用户「已关联」的假象(一键设为默认恰好会命中这种半登记状态) */
+      try {
+        await run(REG, ['query', `${ROOT}\\${progId}\\shell\\open\\command`, '/ve'], { windowsHide: true });
+      } catch { ok = false; }
+    }
     if (ok) associated.push(e); else missing.push(e);
   }
   return { total: ASSOC_EXTS.length, exts: [...ASSOC_EXTS], associated, missing };
@@ -354,20 +363,28 @@ export async function setAssociation(ext: string): Promise<{ locked: boolean; cu
   }
   const cmd0 = launcher();
   const progId = progidFor(`.${e}`);
+  /* 先判锁定、再决定写不写:被别的程序 UserChoice 锁住时旧式关联对双击无效,
+     此时写 HKCU\Software\Classes\.ext 只会把对方的旧式默认值覆盖掉,而且取消时无法还原
+     (WinRAR/Bandizip 这类安装器常写在这一层)。所以锁定时只读不写 */
+  let current = '';
+  try {
+    const { stdout } = await run(REG, ['query', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${e}\\UserChoice`, '/v', 'ProgId'], { windowsHide: true });
+    current = (stdout.match(/ProgId\s+REG_SZ\s+(\S+)/) || [])[1] ?? '';
+  } catch { /* 没有 UserChoice:旧式关联直接生效 */ }
+  if (current && !current.toLowerCase().startsWith('tongzip')) return { locked: true, current };
   await writeProgid(`.${e}`, cmd0); // 确保 ProgID / 图标 / 打开命令存在
   await reg('add', `${ROOT}\\.${e}`, '/ve', '/d', progId, '/f');
   await reg('add', `${ROOT}\\.${e}\\OpenWithProgids`, '/v', progId, '/t', 'REG_NONE', '/f');
-  try {
-    const { stdout } = await run(REG, ['query', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${e}\\UserChoice`, '/v', 'ProgId'], { windowsHide: true });
-    const cur = (stdout.match(/ProgId\s+REG_SZ\s+(\S+)/) || [])[1] ?? '';
-    if (cur && !cur.toLowerCase().startsWith('tongzip')) return { locked: true, current: cur };
-  } catch { /* 没有 UserChoice:旧式关联直接生效 */ }
   return { locked: false };
 }
 
 /** 取消单个扩展名与 TongZip 的关联(设置页再次点击已关联的芯片时调用) */
 export async function clearAssociation(ext: string): Promise<void> {
   const e = ext.replace(/^\./, '').toLowerCase();
+  /* 与 setAssociation 同一白名单:IPC 面不接受清单外的扩展名(避免任意 ext 拼进 reg delete) */
+  if (!ARCHIVE_EXTS_OPENABLE.includes(e) && !ARCHIVE_EXTS_SYS_ONLY.includes(e)) {
+    throw new Error(`不支持的格式:${ext}`);
+  }
   const progId = progidFor(`.${e}`);
   /* 1) UserChoice 指向本应用时整键删除,交给系统默认 */
   try {

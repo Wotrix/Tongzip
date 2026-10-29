@@ -60,7 +60,7 @@ declare global {
       /** 解压冲突:交给主进程弹独立冲突窗口(不亮主界面) */
       openConflictWindow(req: ConflictRequest): Promise<boolean>;
       conflictContext(): Promise<ConflictRequest | null>;
-      conflictSubmit(choice: ConflictChoice): Promise<void>;
+      conflictSubmit(choice: ConflictChoice): Promise<IpcResult<void>>;
       conflictCancel(): Promise<boolean>;
       taskWindowOpen(): Promise<boolean>;
       taskSnapshot(): Promise<ProgressEvent[]>;

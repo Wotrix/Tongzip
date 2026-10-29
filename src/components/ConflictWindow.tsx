@@ -35,6 +35,7 @@ export default function ConflictWindow() {
   const [req, setReq] = useState<ConflictRequest | null>(null);
   const [choice, setChoice] = useState<ConflictChoice>('overwrite');
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
 
   useEffect(() => {
     void window.tz.conflictContext().then(setReq);
@@ -50,7 +51,16 @@ export default function ConflictWindow() {
   const submit = async () => {
     if (busy) return;
     setBusy(true);
-    await window.tz.conflictSubmit(choice);
+    setErr('');
+    try {
+      const r = await window.tz.conflictSubmit(choice);
+      /* 成功时主进程会直接关窗;失败(引擎未就绪等)必须解锁按钮并说明原因,
+         否则窗口留在原地且两个按钮都被 busy 禁用 = 点不动的僵尸窗 */
+      if (!r.ok) { setErr(r.message); setBusy(false); }
+    } catch (e) {
+      setErr((e as Error).message ?? '提交失败');
+      setBusy(false);
+    }
   };
 
   return (
@@ -103,6 +113,12 @@ export default function ConflictWindow() {
             </button>
           ))}
         </div>
+
+        {err && (
+          <div className="mt-3 rounded-lg border border-destructive/40 bg-destructive/[.06] px-3 py-2 text-[12px] text-destructive">
+            {err}
+          </div>
+        )}
 
         <div className="mt-auto flex justify-end gap-2 pt-5">
           <Button variant="outline" size="sm" disabled={busy} onClick={() => void window.tz.conflictCancel()}>取消</Button>
