@@ -24,7 +24,7 @@ import type {
   JobKind,
   ProgressEvent,
 } from '../shared/types';
-import { DEFAULT_GUARD, ERR, isArchiveExt, isCreatableFormat, ZIP_PW_OK } from '../shared/types';
+import { DEFAULT_GUARD, ERR, FULL_ENGINE_EXTS, isArchiveExt, isCreatableFormat, ZIP_PW_OK } from '../shared/types';
 
 /* ------------------------------------------------------------------ */
 /* 引擎定位                                                            */
@@ -78,6 +78,8 @@ export async function detectEngine(manual?: string | null): Promise<EngineInfo> 
     try {
       const out = await probe(manual);
       cachedEngine = { exe: manual, source: 'manual' };
+      /* 引擎配置变了,完整引擎的"确认没有"负缓存必须作废,否则用户事后指定 7z.exe 也永远解不了 rar/iso */
+      cachedFullExe = undefined;
       return infoFrom(out, manual, 'manual');
     } catch { /* 手动路径无效,回退自动检测 */ }
   }
@@ -86,6 +88,7 @@ export async function detectEngine(manual?: string | null): Promise<EngineInfo> 
     try {
       const out = await probe(c.exe);
       cachedEngine = c;
+      cachedFullExe = undefined;
       return infoFrom(out, c.exe, c.source);
     } catch { /* 继续下一个候选 */ }
   }
@@ -109,8 +112,8 @@ function engineExe(): string {
 /* 完整引擎(支持 rar/iso/zst/wim 等 7za 精简版解不了的格式)            */
 /* ------------------------------------------------------------------ */
 
-/** 只有完整版 7-Zip(7z.exe + 7z.dll)或 NanaZip 这类完整分支才能解压的扩展名 */
-const FULL_ONLY_EXTS = new Set(['rar', 'iso', 'zst', 'wim', 'swm', 'esd']);
+/** 只有完整版引擎才能解压的扩展名:单一真相在 shared/types 的 FULL_ENGINE_EXTS(UI 标注同源,避免两处漂移) */
+const FULL_ONLY_EXTS = new Set(FULL_ENGINE_EXTS);
 /** 完整引擎候选:随包自带的 7z.exe > 用户手动指定 > 系统 7-Zip > 商店版 NanaZip 控制台 > PATH */
 function fullEngineCandidates(): string[] {
   const out: string[] = [];
@@ -652,8 +655,12 @@ function rmTxnTmp(tmp: string, cleaned?: string[]): boolean {
 
 /**
  * 启动静默清扫(ISS-15):给定目录**一层**内,删除 mtime 超过 maxAge 且未被占用的
- * `.tztmp` / `.tztmp.tmp` / `.tzbak` 残留。只处理本应用专属后缀,不递归、不触碰
- * 其他文件;被占用或无权限的直接跳过,不向用户报错。
+ * 临时副本残留(`.tztmp` / `.tztmp.tmp`)。只处理本应用专属后缀,不递归、不触碰其他文件;
+ * 被占用或无权限的直接跳过,不向用户报错。
+ *
+ * **绝不删 `.tzbak`**:备份是 `rename(原归档 → 备份)` 的产物,会继承原归档的旧 mtime
+ * (常常几个月),必然超过 24h。而恢复失败时它可能正是用户归档的唯一副本 ——
+ * 备份只能由 `recoverStaleTransactions()` 按磁盘证据处置,不能交给按时间盲扫的清扫器。
  */
 export function sweepStaleTxnTmp(dirs: readonly string[], maxAgeMs = 24 * 60 * 60 * 1000): string[] {
   const removed: string[] = [];
@@ -663,7 +670,7 @@ export function sweepStaleTxnTmp(dirs: readonly string[], maxAgeMs = 24 * 60 * 6
     let names: string[];
     try { names = fs.readdirSync(dir); } catch { continue; }
     for (const n of names) {
-      if (!/\.(tztmp|tzbak)(\.tmp)?$/i.test(n)) continue;
+      if (!/\.tztmp(\.tmp)?$/i.test(n)) continue;
       const p = path.join(dir, n);
       try {
         const st = fs.statSync(p);
@@ -822,14 +829,18 @@ export function commitTxnSwap(archive: string, tmp: string, uid: string): void {
   }
   txnUpsert({ id: uid, archive, tmp, backup, stage: 'committed', at: Date.now() });
   try { fs.rmSync(backup, { force: true }); } catch { /* 备份删除失败由启动回收兜底 */ }
-  rmTxnTmp(tmp);
-  txnRemove(uid);
+  /* 副本删不净(句柄占用)时保留 committed 记录:下次启动按记录定位重删。
+     journal 一旦清空,这个大体积 .tztmp 就再没有任何线索能被找到(ISS-15) */
+  if (rmTxnTmp(tmp)) txnRemove(uid);
 }
 
 /** 事务失败/取消:丢弃副本并注销 journal(原归档从未被触碰) */
 export function abortTxn(uid: string, tmp?: string): void {
-  if (tmp) rmTxnTmp(tmp);
-  txnRemove(uid);
+  const cleared = tmp ? rmTxnTmp(tmp) : true;
+  if (cleared) { txnRemove(uid); return; }
+  /* 副本占着删不掉:留一条最小 staged 记录(staged 只删副本、绝不回滚归档),
+     下次启动恢复能按它定位重删,不会无声留下大体积临时文件 */
+  txnUpsert({ id: uid, archive: '', tmp: tmp!, stage: 'staged', at: Date.now() });
 }
 
 /**
@@ -846,7 +857,9 @@ export function recoverStaleTransactions(): { restored: string[]; cleaned: strin
   const remaining: TxnRecord[] = [];
   for (const r of records) {
     try {
-      if (r.tmp) dirs.add(path.dirname(r.tmp));
+      /* 清扫目录只取「归档所在目录」:解压暂存的父目录往往是用户的桌面/下载,
+         不该被启动清扫扫到(空 archive 的最简记录也不贡献目录) */
+      if (r.archive) dirs.add(path.dirname(r.archive));
       let tmpLeft = false;
       /* 解压暂存(kind=extract):目录整体是本任务生成的可丢弃产物,一律删除;
          目标目录(dest)可能已部分提交,属用户数据,绝不触碰 */
@@ -1221,7 +1234,10 @@ export async function runCompress(job: CompressJob, onProgress: ProgressFn): Pro
     } finally {
       if (!completed && !handedOff) {
         if (stagedTmp) abortTxn(uid, stagedTmp); // 原归档从未被触碰,副本丢弃
-        if (stagePath) { try { fs.rmSync(stagePath, { force: true }); } catch { /* 残留交启动回收 */ } }
+        /* 新建路径的临时产物:带句柄重试删除;仍失败就留记录交给启动恢复(否则大文件无声残留) */
+        if (stagePath && !rmTxnTmp(stagePath)) {
+          txnUpsert({ id: uid, archive: job.output, tmp: stagePath, stage: 'committed', at: Date.now() });
+        }
       }
       if (tar) { try { fs.rmSync(tar, { force: true }); } catch { /* 中间产物清理失败无碍 */ } }
       release?.();

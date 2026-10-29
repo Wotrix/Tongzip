@@ -784,12 +784,16 @@ function installIpc(): void {
     if (!req) return;
     conflictReq = null;
     const job: ExtractJob = { archive: req.archive, dest: req.dest, entries: req.entries, overwrite: choice, password: req.password };
-    openTaskWindow();
-    const r = await runExtract(job, send);
-    const paths: TaskPaths = { archive: req.archive, dest: req.dest.replace(/\\/g, '/') };
-    taskPaths.set(r.taskId, paths);
-    backfillTaskPaths(r.taskId, paths);
-    if (conflictWin && !conflictWin.isDestroyed()) conflictWin.close();
+    try {
+      openTaskWindow();
+      const r = await runExtract(job, send);
+      const paths: TaskPaths = { archive: req.archive, dest: req.dest.replace(/\\/g, '/') };
+      taskPaths.set(r.taskId, paths);
+      backfillTaskPaths(r.taskId, paths);
+    } finally {
+      /* 无论任务是否起得来都要关窗:conflictReq 已在上方置空,不关就成了点不动的僵尸窗 */
+      if (conflictWin && !conflictWin.isDestroyed()) conflictWin.close();
+    }
   }));
   ipcMain.handle('tz:task-snapshot', () => [...taskFeed.values()]);
   ipcMain.handle('tz:task-paths', () => Object.fromEntries(taskPaths));

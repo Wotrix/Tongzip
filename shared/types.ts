@@ -270,6 +270,8 @@ export const ERR = {
 export interface TxnRecoveryInfo {
   restored: string[];
   cleaned: string[];
+  /** 上次事务涉及的归档目录(启动清扫临时副本用;不含解压目标父目录) */
+  dirs: string[];
 }
 
 /** 任务类型 */

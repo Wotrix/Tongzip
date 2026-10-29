@@ -68,8 +68,16 @@
     ],
     "extraResources": [
       {
-        "from": "engine",
-        "to": "engine"
+        "from": "engine/TongZipEngine.exe",
+        "to": "engine/TongZipEngine.exe"
+      },
+      {
+        "from": "engine/7z.dll",
+        "to": "engine/7z.dll"
+      },
+      {
+        "from": "engine/7za.exe",
+        "to": "engine/7za.exe"
       },
       {
         "from": "build/archive.ico",

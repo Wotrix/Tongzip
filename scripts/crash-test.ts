@@ -331,6 +331,8 @@ async function caseC1(): Promise<void> {
       engineCli(['a', `-p${PW}`, '-mx1', arc, big]);
       const dest = path.join(work, 'out');
 
+      /* 演练前已在跑的引擎(开发者本机真实任务)登记下来,强杀时排除,避免误伤 */
+      const preexisting = new Set(enginePidsFast());
       app = spawnApp(ud, await pickFreePort());
       await waitReady(app);
       const jobId = await startTask(app,
@@ -352,7 +354,7 @@ async function caseC1(): Promise<void> {
       /* 模拟非正常退出:快杀主进程(TerminateProcess 亚毫秒)再杀快照内引擎;
          晚于快照出生的探针/残兵自会自然终了,由后续"引擎确已消失"等待兜底 */
       killHard(app.proc.pid);
-      engPids.forEach(killHard);
+      engPids.filter((p) => !preexisting.has(p)).forEach(killHard);
       app = null;
       await waitFor('引擎进程确已消失', () => enginePids(work).length === 0, 10000);
       /* 落点判定:应用已死,journal 仍持 extract 在飞记录 = 确实切在执行中 */
@@ -405,6 +407,8 @@ async function caseC2(): Promise<void> {
       engineCli(['a', `-p${PW}`, '-mx1', arc, path.join(work, 'big.bin'), path.join(work, 'small.txt')]);
       const hashBefore = sha256(arc);
 
+      /* 演练前已在跑的引擎(开发者本机真实任务)登记下来,强杀时排除,避免误伤 */
+      const preexisting = new Set(enginePidsFast());
       app = spawnApp(ud, await pickFreePort());
       await waitReady(app);
       const jobId = await startTask(app,
@@ -425,7 +429,7 @@ async function caseC2(): Promise<void> {
 
       /* 捕捉返回即杀(无任何串行等待夹在中间):快杀让"提交前"落点在快机器上也能确定性命中 */
       killHard(app.proc.pid);
-      engPids.forEach(killHard);
+      engPids.filter((p) => !preexisting.has(p)).forEach(killHard);
       app = null;
       /* 必须等引擎子进程彻底消失再重启:被强杀的 7za 对 .tztmp 的写句柄释放有延迟,
          若带句柄重启,新应用启动恢复对副本 rmSync 会失败(记录被留在 journal 待重试),
