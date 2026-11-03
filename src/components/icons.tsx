@@ -2,7 +2,7 @@
  *  尺寸策略:lucide 自带 width/height 属性,旧 app.css `.xxx svg{width:..}` 仍可覆盖,迁移期两栈都不破 */
 import {
   AppWindow, Archive, Bell, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, Code, Copy,
-  Disc3, Eye, ExternalLink, File, FileAudio, FileVideo, FileSpreadsheet, FileText, FileType, Folder, FolderDown, FolderOpen, FolderSearch, FolderTree, FolderUp,
+  Disc3, Eye, EyeOff, ExternalLink, File, FileAudio, FileVideo, FileSpreadsheet, FileText, FileType, Folder, FolderDown, FolderOpen, FolderSearch, FolderTree, FolderUp,
   Home, Image, Link, ListChecks, Lock, Minus, Monitor, Moon, MoreHorizontal, MousePointer2, OctagonX, PanelLeft, PanelRight,
   Pause, Pencil, Pin, PinOff, Play, Plus, Presentation, RefreshCw, Search, Settings, Shrink, SlidersHorizontal, Square, Sun,
   Trash2, TriangleAlert, LoaderCircle, Upload, X,
@@ -56,6 +56,8 @@ export const IconCompress = mk(Shrink);
 export const IconPause = mk(Pause);
 export const IconPlay = mk(Play);
 export const IconEye = mk(Eye);
+/** 密码隐藏态(与 IconEye 成对,用于显示/隐藏切换) */
+export const IconEyeOff = mk(EyeOff);
 /** 详情面板切换 */
 export const IconPanel = mk(PanelRight);
 /** 侧边栏切换 */

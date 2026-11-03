@@ -8,8 +8,8 @@ import type { ArchiveFormat, CompressJob } from '@shared/types';
 import { isCreatableFormat, ZIP_PW_OK } from '@shared/types';
 import { Modal, useToast, useModalCloseBridge, ModalCloseBinder } from './ui';
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from './ui/select';
-import { IconArchive, IconAdd, IconChevronDown, IconClose, IconFolder, IconWarn } from './icons';
-import { FORMAT_EXT, SAVE_FILTERS, basename, parentDir } from '../lib/format';
+import { IconArchive, IconAdd, IconChevronDown, IconClose, IconFolder, IconWarn, IconEye, IconEyeOff } from './icons';
+import { FORMAT_EXT, SAVE_FILTERS, basename, parentDir, fmtBytes } from '../lib/format';
 import { cn } from '@/lib/utils';
 import type { AppApi } from '../App';
 
@@ -26,9 +26,20 @@ const LEVELS: { v: number; label: string }[] = [
   { v: 0, label: '仅存储' },
   { v: 1, label: '最快' },
   { v: 3, label: '快速' },
-  { v: 5, label: '标准(推荐)' },
+  { v: 5, label: '标准' },
   { v: 7, label: '较高' },
-  { v: 9, label: '极限' },
+  { v: 9, label: '最高' },
+];
+
+/**
+ * 压缩预设:一次把格式/等级/字典/固实/多线程配齐,新手点一下就能压。
+ * 手改任一参数即取消选中态——否则显示「最小体积」实际却是自定义,是骗人。
+ */
+const PRESETS: { key: string; label: string; hint: string; apply: { format: ArchiveFormat; level: number; dict: string; solid: string; mt: boolean } }[] = [
+  { key: 'daily', label: '日常使用', hint: '7Z · 标准 · 速度与体积平衡', apply: { format: '7z', level: 5, dict: '16m', solid: 'auto', mt: true } },
+  { key: 'min', label: '最小体积', hint: '7Z · 最高 · 大字典固实,最慢但最小', apply: { format: '7z', level: 9, dict: '64m', solid: 'on', mt: true } },
+  { key: 'fast', label: '快速压缩', hint: '7Z · 最快 · 先拿到结果再说', apply: { format: '7z', level: 1, dict: '4m', solid: 'auto', mt: true } },
+  { key: 'compat', label: '兼容性优先', hint: 'ZIP · 标准 · 任何系统都能解', apply: { format: 'zip', level: 5, dict: '16m', solid: 'auto', mt: true } },
 ];
 
 const DICTS = ['1m', '4m', '16m', '32m', '64m'];
@@ -81,6 +92,11 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
   const [encHeaders, setEncHeaders] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dropIn, setDropIn] = useState(false);
+  /* 当前选中的压缩预设;任一参数被手改即置 null */
+  const [preset, setPreset] = useState<string | null>(null);
+  const [pwVisible, setPwVisible] = useState(false);
+  /* 待压缩总量(可实测);压缩后大小取决于内容,不编造百分比 */
+  const [srcBytes, setSrcBytes] = useState<number | null>(null);
 
   const is7z = format === '7z';
   const canEnc = is7z || format === 'zip';
@@ -110,7 +126,8 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
   const autoStore = useRef(false);
   useEffect(() => {
     if (appendTo || levelTouched.current) return;
-    if (allPre && level !== 0) { setLevel(0); autoStore.current = true; }
+    /* 自动转「仅存储」会改掉预设隐含的等级,选中态必须同步清掉,不能挂着「最小体积」显示存储 */
+    if (allPre && level !== 0) { setLevel(0); autoStore.current = true; setPreset(null); }
     else if (!allPre && autoStore.current) { setLevel(baseLevel.current); autoStore.current = false; }
   }, [allPre, level, appendTo]);
 
@@ -135,6 +152,24 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
   };
 
   const volumeOk = useMemo(() => !volOn || /^\d+(\.\d+)?[kmg]?$/i.test(volume), [volOn, volume]);
+
+  /** 套用预设:格式/等级/字典/固实/多线程一起改 */
+  const applyPreset = (p: typeof PRESETS[number]) => {
+    setPreset(p.key);
+    setFormat(p.apply.format);
+    setLevel(p.apply.level);
+    setDict(p.apply.dict);
+    setSolid(p.apply.solid);
+    setMt(p.apply.mt);
+  };
+
+  /* 待压总量实测:只在源项变化时取,失败就不显示估算行(不拿 0 骗用户) */
+  useEffect(() => {
+    if (!items.length) { setSrcBytes(null); return; }
+    let alive = true;
+    void window.tz.totalSize(items).then((r) => { if (alive && r.ok) setSrcBytes(r.data); });
+    return () => { alive = false; };
+  }, [items]);
 
   const start = async () => {
     if (!items.length) { toast('请先添加要压缩的文件或文件夹。', 'err'); return; }
@@ -175,9 +210,15 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
   };
 
   return (
-    <Modal title={appendTo ? '添加到压缩包' : '创建压缩包'} icon={<IconArchive />} onClose={onClose} width={620}>
+    <Modal title={appendTo ? '添加到压缩包' : '压缩文件'} icon={<IconArchive />} onClose={onClose} width={620}>
       <ModalCloseBinder bind={bindClose} />
       <div className="stack">
+        {/* 摘要行:选了多少、多大,一眼确认没选错东西 */}
+        {!appendTo && items.length > 0 && (
+          <div className="cz-summary">
+            已选择 <b>{items.length}</b> 项{srcBytes != null && <> · 合计 <b>{fmtBytes(srcBytes)}</b></>}
+          </div>
+        )}
 
         {/* 拖拽区(参考图):常显虚线框 + 选择文件主按钮;已选文件以 chips 呈现 */}
         {!appendTo && (
@@ -233,7 +274,7 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
             </div>
             <div className="field">
               <label>格式</label>
-              <Select value={format} onValueChange={(v) => setFormat(v as ArchiveFormat)}>
+              <Select value={format} onValueChange={(v) => { setFormat(v as ArchiveFormat); setPreset(null); }}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>{FORMATS.map((f) => <SelectItem key={f.v} value={f.v}>{f.label} — {f.hint}</SelectItem>)}</SelectContent>
               </Select>
@@ -268,7 +309,7 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
             <div className="field">
               <label>压缩等级</label>
               <Select value={String(level)} disabled={format === 'tar'}
-                onValueChange={(v) => { levelTouched.current = true; setLevel(Number(v)); }}>
+                onValueChange={(v) => { levelTouched.current = true; setLevel(Number(v)); setPreset(null); }}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>{LEVELS.map((l) => <SelectItem key={l.v} value={String(l.v)}>{l.label}</SelectItem>)}</SelectContent>
               </Select>
@@ -283,6 +324,23 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
           </div>
         )}
 
+        {/* 压缩预设:一点配齐格式/等级/字典/固实/多线程;手改任一参数就取消选中态 */}
+        {!appendTo && (
+          <div className="field">
+            <label>压缩预设</label>
+            <div className="preset-row">
+              {PRESETS.map((p) => (
+                <button key={p.key} type="button" title={p.hint}
+                  className={cn('preset', preset === p.key && 'on')}
+                  onClick={() => applyPreset(p)}>
+                  <b>{p.label}</b>
+                  <small>{p.hint}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* 密码 */}
         {canEnc && (
           <div className="field">
@@ -292,8 +350,15 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
             </label>
             {encOn && (
               <>
-                <input className="input" type="password" autoFocus placeholder="输入密码" value={password}
-                  onChange={(e) => setPassword(e.target.value)} />
+                <div className="pw-wrap">
+                  <input className="input" type={pwVisible ? 'text' : 'password'} autoFocus placeholder="输入密码" value={password}
+                    onChange={(e) => setPassword(e.target.value)} />
+                  {/* 显示/隐藏切换:密码输错看不见比输错更难发现 */}
+                  <button type="button" className="pw-eye" title={pwVisible ? '隐藏密码' : '显示密码'}
+                    aria-label="切换密码可见性" onClick={() => setPwVisible(!pwVisible)}>
+                    {pwVisible ? <IconEyeOff /> : <IconEye />}
+                  </button>
+                </div>
                 {/* ISS-02:ZIP 口令字符集行内提示,输入时即时变色,不等提交/引擎报错 */}
                 {format === 'zip' && (
                   <div className={cn('note', password && !ZIP_PW_OK.test(password) && 'pre-note')}>
@@ -316,6 +381,10 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
           </button>
           {adv && (
             <div className="adv-body">
+              {/* 不支持的选项给原因,不能只置灰让用户猜(规范要求) */}
+              {!is7z && (
+                <div className="note">字典大小、固实归档、多线程与加密文件头是 7Z 专有参数，当前 {format.toUpperCase()} 不支持，这些项已置灰。需要它们请改选 7Z。</div>
+              )}
               {canVol && !appendTo && (
                 <div className="field">
                   <label className="checkline">
@@ -331,14 +400,14 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
               <div className="grid2">
                 <div className="field">
                   <label>字典大小(仅 7Z)</label>
-                  <Select value={dict} disabled={!is7z} onValueChange={setDict}>
+                  <Select value={dict} disabled={!is7z} onValueChange={(v) => { setDict(v); setPreset(null); }}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>{DICTS.map((d) => <SelectItem key={d} value={d}>{d.toUpperCase()}</SelectItem>)}</SelectContent>
                   </Select>
                 </div>
                 <div className="field">
                   <label>固实归档(仅 7Z)</label>
-                  <Select value={solid} disabled={!is7z} onValueChange={setSolid}>
+                  <Select value={solid} disabled={!is7z} onValueChange={(v) => { setSolid(v); setPreset(null); }}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>{SOLIDS.map((s) => <SelectItem key={s} value={s}>{s === 'auto' ? '自动' : s === 'on' ? '开启' : s === 'off' ? '关闭' : s.toUpperCase()}</SelectItem>)}</SelectContent>
                   </Select>
@@ -349,7 +418,7 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
                   <div className="rl-label">多线程加速(仅 7Z)</div>
                   <div className="rl-sub">利用全部 CPU 核心</div>
                 </div>
-                <button type="button" className={`switch ${mt ? 'on' : ''}`} disabled={!is7z} onClick={() => setMt(!mt)} />
+                <button type="button" className={`switch ${mt ? 'on' : ''}`} disabled={!is7z} onClick={() => { setMt(!mt); setPreset(null); }} />
               </div>
               {is7z && (
                 <div className="rowline">
@@ -363,6 +432,15 @@ export default function CompressDialog({ sources, api, presetFormat, appendTo, o
             </div>
           )}
         </div>
+
+        {/* 预计输出:待压量实测,结果量只给定性区间——压缩率取决于内容,编造百分比就是骗人 */}
+        {!appendTo && srcBytes != null && (
+          <div className="note">
+            {format === 'tar' || level === 0
+              ? `预计输出约 ${fmtBytes(srcBytes)}（${format === 'tar' ? 'TAR 仅打包' : '仅存储'}，不压缩）`
+              : `${fmtBytes(srcBytes)} 待压缩 · 实际输出取决于内容：文本/代码常能压到 20–40%，图片视频与已压缩文件几乎不变`}
+          </div>
+        )}
 
         <div className="foot">
           <button type="button" className="tbtn" onClick={close} disabled={busy}>取消</button>

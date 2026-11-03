@@ -502,6 +502,34 @@ select.input { appearance: none; background: var(--bg) url("data:image/svg+xml;u
 /* 设置页(版式 / 主题三卡片 / 强调色块 / 右键菜单勾选)已迁 Tailwind + shadcn
    — Tabs(纵向)· Switch · Checkbox;主题预览图形改为组件内 utility 自绘 */
 
+/* ---------------- 压缩对话框:摘要 · 预设 · 密码显隐 ---------------- */
+.cz-summary { font-size: 12.5px; color: var(--ink-3); }
+.cz-summary b { font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+
+/* 预设四枚 2×2 排:横排在 620px 弹窗里会挤成一行小字 */
+.preset-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.preset {
+  display: flex; flex-direction: column; gap: 2px; align-items: flex-start; text-align: left;
+  padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.preset b { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+.preset small { font-size: 11px; line-height: 1.35; color: var(--ink-3); }
+.preset:hover { border-color: var(--line-strong); background: var(--bg-hover); }
+.preset.on { border-color: var(--accent); background: var(--accent-soft); }
+.preset.on b { color: var(--accent); }
+
+/* 密码框右侧的眼睛钮:输错看不见比输错更难发现 */
+.pw-wrap { position: relative; display: block; }
+.pw-wrap .input { padding-right: 34px; }
+.pw-eye {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px;
+  color: var(--ink-3); transition: color .12s ease, background-color .12s ease;
+}
+.pw-eye:hover { color: var(--ink); background: var(--bg-hover); }
+.pw-eye svg { width: 15px; height: 15px; }
+
 /* ---------------- 动效辅助 ---------------- */
 
 /* 文件图标 + 右下角格式角标:角标继承图标色(fx-*),白描边保证压在任意底色上可读 */
