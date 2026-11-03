@@ -5,7 +5,7 @@ import {
   Disc3, Eye, ExternalLink, File, FileAudio, FileVideo, FileSpreadsheet, FileText, FileType, Folder, FolderDown, FolderOpen, FolderSearch, FolderTree, FolderUp,
   Home, Image, Link, ListChecks, Lock, Minus, Monitor, Moon, MoreHorizontal, MousePointer2, OctagonX, PanelLeft, PanelRight,
   Pause, Pencil, Pin, PinOff, Play, Plus, Presentation, RefreshCw, Search, Settings, Shrink, SlidersHorizontal, Square, Sun,
-  Trash2, TriangleAlert, LoaderCircle, X,
+  Trash2, TriangleAlert, LoaderCircle, Upload, X,
   type LucideIcon,
 } from 'lucide-react';
 import type { SVGProps } from 'react';
@@ -83,6 +83,8 @@ export const IconSearch = mk(Search);
 /** 在资源管理器中显示:「打开文件位置」用文件夹内放大镜,与 IconFolderOpen 区分(此前两者同为 FolderOpen,底部两个按钮看起来一模一样) */
 export const IconReveal = mk(FolderSearch);
 export const IconOpen = mk(ExternalLink);
+/** 拖放区云上传图标(首页) */
+export const IconUpload = mk(Upload);
 /** 文件关联(链条)与右键菜单(鼠标指针),供设置页分类导航 */
 export const IconLink = mk(Link);
 export const IconPointer = mk(MousePointer2);

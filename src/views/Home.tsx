@@ -2,7 +2,7 @@
  * Home 首页 — 欢迎标题 · 三快捷卡(首卡实心主色)· 最近打开(带体积)· 最近任务(带进度条)
  */
 import { useEffect, useState } from 'react';
-import { IconArchive, IconExtract, IconFolderOpen, IconFolder, IconOpen, IconCheckCircle, IconWarn, IconClock, IconReveal, IconCopy, IconDelete } from '../components/icons';
+import { IconArchive, IconExtract, IconFolderOpen, IconFolder, IconOpen, IconCheckCircle, IconWarn, IconClock, IconReveal, IconCopy, IconDelete, IconChevronRight, IconUpload } from '../components/icons';
 import FileGlyph from '../components/FileGlyph';
 import { ContextMenu, useTaskHub, useToast, type DoneJob } from '../components/ui';
 import { RunningCard, useDoneTaskMenu, revealArchive } from '../components/TaskCenter';
@@ -72,69 +72,78 @@ export default function Home({ recents, onOpen, onCompress, onCompressFolder, on
   const single = show.recentOpen !== show.recentTasks;
 
   return (
-    <div className={cn('min-h-0 flex-1 justify-center overflow-auto bg-background px-8 pt-9 pb-14 flex',
-      bothHidden && '[align-items:safe_center]')}>
-      <div className="mx-auto w-[880px] max-w-full">
-        {/* 欢迎区无图标规范:纯文字标题块,左缘与下方快捷卡对齐 */}
-        <div className="mb-[22px]">
-          <h1 className="text-[22px] font-bold tracking-[.01em] text-foreground">欢迎使用 TongZip</h1>
-          <p className="mt-[5px] text-[13px] text-muted-foreground">压缩、解压、浏览,一处完成。</p>
+    <div className={cn('min-h-0 flex-1 overflow-auto bg-background px-8 pt-8 pb-10 flex flex-col',
+      bothHidden && 'justify-center')}>
+      <div className="mx-auto w-full max-w-[1180px]">
+        {/* 欢迎区无图标规范:纯文字标题块,左缘与下方操作卡对齐 */}
+        <div className="mb-7">
+          <h1 className="text-[30px] font-bold leading-[1.15] tracking-[-.015em] text-foreground">欢迎使用 TongZip</h1>
+          <p className="mt-2 text-[14.5px] text-muted-foreground">压缩、解压、浏览，一处完成。</p>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
+        {/* 三主操作:图标在左、标题在右,等高紧凑;主操作用品牌色,其余白底细边框。
+            说明文字收进 title 悬停提示,避免卡片里堆三行文字 */}
+        <div className="grid grid-cols-3 gap-4">
           <button className={cn(
-            'flex flex-col gap-2.5 rounded-[16px] border border-transparent p-4 text-left',
-            'bg-primary text-primary-foreground transition-[background,transform] duration-150 hover:bg-primary/90 active:scale-[.995]',
-          )} onClick={(e) => {
-            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            setPickMenu({ x: r.left + 16, y: r.bottom + 4 });
-          }}>
-            <span className="flex size-[30px] items-center justify-center rounded-[10px] bg-white/[.18] [&_svg]:size-4 [&_svg]:text-primary-foreground"><IconArchive /></span>
-            <b className="text-[13.5px] font-semibold">压缩</b>
-            <small className="text-[11.5px] leading-[1.45] opacity-[.78]">选文件或文件夹;全选压缩包时自动转解压</small>
+            'flex h-[88px] items-center gap-4 rounded-[12px] border px-5 text-left',
+            'border-transparent bg-primary text-primary-foreground',
+            'transition-[background,transform] duration-150 hover:bg-[var(--accent-hover)] active:scale-[.995]',
+          )} style={{ boxShadow: 'var(--shadow-float)' }}
+            title="选文件或文件夹；全选压缩包时自动转解压" onClick={(e) => {
+              const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              setPickMenu({ x: r.left + 16, y: r.bottom + 4 });
+            }}>
+            <span className="flex size-[38px] flex-none items-center justify-center rounded-[10px] bg-white/[.18] [&_svg]:size-[19px]"><IconArchive /></span>
+            <b className="text-[15.5px] font-semibold">压缩文件</b>
           </button>
           <button className={cn(
-            'flex flex-col gap-2.5 rounded-[16px] border border-border bg-card p-4 text-left',
+            'flex h-[88px] items-center gap-4 rounded-[12px] border border-border bg-card px-5 text-left',
             'transition-[border-color,background,transform] duration-150 hover:border-input hover:bg-secondary active:scale-[.995]',
-          )} onClick={onExtract}>
-            <span className="flex size-[30px] items-center justify-center rounded-[10px] bg-primary/10 [&_svg]:size-4 [&_svg]:text-primary"><IconExtract /></span>
-            <b className="text-[13.5px] font-semibold">解压</b>
-            <small className="text-[11.5px] leading-[1.45] text-muted-foreground">选压缩包;非压缩包自动转压缩</small>
+          )} title="选压缩包；非压缩包自动转压缩" onClick={onExtract}>
+            <span className="flex size-[38px] flex-none items-center justify-center rounded-[10px] bg-primary/10 [&_svg]:size-[19px] [&_svg]:text-primary"><IconExtract /></span>
+            <b className="text-[15.5px] font-semibold text-foreground">解压文件</b>
           </button>
           <button className={cn(
-            'flex flex-col gap-2.5 rounded-[16px] border border-border bg-card p-4 text-left',
+            'flex h-[88px] items-center gap-4 rounded-[12px] border border-border bg-card px-5 text-left',
             'transition-[border-color,background,transform] duration-150 hover:border-input hover:bg-secondary active:scale-[.995]',
-          )} onClick={onOpenPick}>
-            <span className="flex size-[30px] items-center justify-center rounded-[10px] bg-primary/10 [&_svg]:size-4 [&_svg]:text-primary"><IconFolderOpen /></span>
-            <b className="text-[13.5px] font-semibold">打开压缩包</b>
-            <small className="text-[11.5px] leading-[1.45] text-muted-foreground">浏览内容,挑选单个文件解压</small>
+          )} title="浏览内容，挑选单个文件解压" onClick={onOpenPick}>
+            <span className="flex size-[38px] flex-none items-center justify-center rounded-[10px] bg-primary/10 [&_svg]:size-[19px] [&_svg]:text-primary"><IconFolderOpen /></span>
+            <b className="text-[15.5px] font-semibold text-foreground">打开压缩包</b>
           </button>
         </div>
-        <p className="mx-0.5 mt-2.5 mb-[30px] text-center text-xs text-muted-foreground">拖文件进来:压缩包打开,文件压缩</p>
+
+        {/* 拖放提示:细虚线窄条,不做成占据视口的大虚线框 */}
+        <div className="mt-4 flex h-[58px] items-center justify-center gap-2.5 rounded-[12px] border border-dashed border-[var(--line-strong)] text-[13px] text-muted-foreground">
+          <IconUpload className="size-[17px]" />
+          拖拽文件或文件夹到此处快速压缩 / 解压
+        </div>
 
         {(show.recentOpen || show.recentTasks) && (
-        <div className="grid grid-cols-2 gap-[26px]">
+        <div className={cn('mt-6 grid gap-4', single ? 'grid-cols-1' : 'grid-cols-2')}>
           {show.recentOpen && (
-          <section className={cn('mb-0', single && 'col-span-2')}>
-            <h3 className="mb-2.5 flex items-center text-xs font-semibold tracking-[.06em] text-muted-foreground uppercase">最近打开
-              <button className="ml-auto rounded-[5px] px-[7px] py-0.5 text-[11.5px] font-medium tracking-normal normal-case text-primary transition-colors uppercase-none hover:bg-primary/10" onClick={onSeeRecent}>查看全部</button>
-            </h3>
+          <section className="min-w-0 rounded-[12px] border border-border bg-card p-4">
+            <header className="mb-2 flex items-center">
+              <h3 className="text-[15px] font-semibold text-foreground">最近打开</h3>
+              <button className="ml-auto flex items-center gap-0.5 rounded-[8px] px-2 py-1 text-[12.5px] font-medium text-primary transition-colors hover:bg-accent" onClick={onSeeRecent}>
+                查看全部 <IconChevronRight className="size-[13px]" />
+              </button>
+            </header>
             {recents.length === 0 ? (
-              <p className="px-3 py-1.5 text-[12.5px] text-muted-foreground">还没有记录 — 打开一个压缩包后会出现在这里。</p>
+              <p className="px-1 py-6 text-center text-[12.5px] text-muted-foreground">还没有记录 — 打开一个压缩包后会出现在这里。</p>
             ) : recents.slice(0, 5).map((p) => (
               <div key={p} className={cn(
-                'group flex h-11 cursor-pointer items-center gap-[11px] rounded-md px-3 transition-colors hover:bg-accent active:bg-[var(--bg-active)]',
+                'group flex h-12 cursor-pointer items-center gap-3 rounded-[10px] px-2.5 transition-colors hover:bg-accent active:bg-[var(--bg-active)]',
                 !alive.has(p) && 'opacity-50',
               )}
                 title={p} onClick={() => alive.has(p) && onOpen(p)}
                 onContextMenu={(e) => { e.preventDefault(); setRecentMenu({ x: e.clientX, y: e.clientY, path: p }); }}>
-                <FileGlyph name={basename(p)} isDir={false} size={22} />
+                <FileGlyph name={basename(p)} isDir={false} size={24} />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13px]">{basename(p)}</span>
+                  <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13.5px] text-foreground">{basename(p)}</span>
                   <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[11.5px] text-muted-foreground">{parentDir(p)}</span>
                 </span>
-                <span className="shrink-0 text-[11.5px] text-muted-foreground">{alive.has(p) ? fmtBytes(sizes.get(p) ?? 0) : '已移除'}</span>
-                <button className="grid size-[24px] flex-none place-items-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-[var(--bg-active)] hover:text-foreground group-hover:opacity-100" title="打开文件位置"
+                <span className="shrink-0 text-[12px] text-muted-foreground">{alive.has(p) ? fmtBytes(sizes.get(p) ?? 0) : '已移除'}</span>
+                <button className="grid size-[26px] flex-none place-items-center rounded-[8px] text-muted-foreground opacity-0 transition-opacity hover:bg-[var(--bg-active)] hover:text-foreground group-hover:opacity-100" title="打开文件位置"
                   onClick={(e) => { e.stopPropagation(); void window.tz.revealInExplorer(p); }}>
                   <IconReveal className="size-[14px]" />
                 </button>
@@ -144,12 +153,15 @@ export default function Home({ recents, onOpen, onCompress, onCompressFolder, on
           )}
 
           {show.recentTasks && (
-          <section className={cn('mb-0', single && 'col-span-2')}>
-            <h3 className="mb-2.5 flex items-center text-xs font-semibold tracking-[.06em] text-muted-foreground uppercase">最近任务
-              <button className="ml-auto rounded-[5px] px-[7px] py-0.5 text-[11.5px] font-medium tracking-normal normal-case text-primary transition-colors uppercase-none hover:bg-primary/10" onClick={onSeeAllTasks}>查看全部</button>
-            </h3>
+          <section className="min-w-0 rounded-[12px] border border-border bg-card p-4">
+            <header className="mb-2 flex items-center">
+              <h3 className="text-[15px] font-semibold text-foreground">最近任务</h3>
+              <button className="ml-auto flex items-center gap-0.5 rounded-[8px] px-2 py-1 text-[12.5px] font-medium text-primary transition-colors hover:bg-accent" onClick={onSeeAllTasks}>
+                查看全部 <IconChevronRight className="size-[13px]" />
+              </button>
+            </header>
             {recentTasks.length === 0 && doneTasks.length === 0 ? (
-              <p className="px-3 py-1.5 text-[12.5px] text-muted-foreground">暂无任务</p>
+              <p className="px-1 py-6 text-center text-[12.5px] text-muted-foreground">暂无任务</p>
             ) : (
               <>
                 {recentTasks.map((j) => <RunningCard key={j.taskId} job={j} />)}
