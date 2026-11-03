@@ -1,13 +1,14 @@
 /**
  * 我的压缩包页 — 扫描桌面/文档/下载中的压缩包(真实磁盘数据)
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ArchiveFile, ScanProgress } from '@shared/types';
 import FileGlyph from '../components/FileGlyph';
 import { ContextMenu, useToast } from '../components/ui';
 import { IconReveal, IconSpinner, IconFolderOpen, IconCopy } from '../components/icons';
 import { Button } from '../components/ui/button';
 import { fmtBytes, parentDir } from '../lib/format';
+import { cn } from '@/lib/utils';
 
 /** 模块级扫描缓存:再次进入页面时直接渲染上次结果,
  *  后台静默刷新 — 避免整页加载图标闪现又消失的闪烁 */
@@ -24,6 +25,30 @@ export default function MyArchives({ onOpen, onNew }: {
   const [err, setErr] = useState<string | null>(null);
   /** 行的右键菜单锚点(磁盘扫描结果,无"移除"项) */
   const [rowMenu, setRowMenu] = useState<{ x: number; y: number; path: string } | null>(null);
+  /* 表头排序:扫描结果默认按修改时间倒序(最新在上),点表头换列/换向 */
+  const [sortKey, setSortKey] = useState<'name' | 'size' | 'mtime'>('mtime');
+  const [asc, setAsc] = useState(false);
+
+  const sorted = useMemo(() => {
+    const list = [...(files ?? [])];
+    list.sort((a, b) => {
+      const r = sortKey === 'name' ? a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true })
+        : sortKey === 'size' ? a.size - b.size
+        : a.mtime.localeCompare(b.mtime);
+      return asc ? r : -r;
+    });
+    return list;
+  }, [files, sortKey, asc]);
+
+  const head = (k: 'name' | 'size' | 'mtime', label: string) => (
+    <button type="button"
+      className={cn('flex min-w-0 items-center gap-1 truncate text-left text-[11.5px] transition-colors hover:text-foreground',
+        sortKey === k && 'font-semibold text-primary')}
+      title={`按${label}排序`}
+      onClick={() => { if (sortKey === k) setAsc(!asc); else { setSortKey(k); setAsc(k === 'name'); }}}>
+      {label}{sortKey === k ? (asc ? ' ↑' : ' ↓') : ''}
+    </button>
+  );
 
   const rescan = useCallback(() => {
     setScanning(true); setErr(null); setProgress(null);
@@ -84,13 +109,13 @@ export default function MyArchives({ onOpen, onNew }: {
       {!!files?.length && (
         <div className="flex flex-col gap-0.5">
           <div className="sticky -top-[26px] z-[1] grid h-[30px] grid-cols-[30px_minmax(0,1fr)_90px_150px_minmax(0,1.4fr)_34px] items-center gap-2.5 border-b border-border bg-background px-2.5 text-[11.5px] text-muted-foreground">
-            <span /><span>名称</span><span>大小</span><span>修改时间</span><span>位置</span><span />
+            <span />{head('name', '名称')}{head('size', '大小')}{head('mtime', '修改时间')}<span>位置</span><span />
           </div>
-          {files.map((f) => (
-            <div key={f.path} className="grid h-[42px] cursor-pointer grid-cols-[30px_minmax(0,1fr)_90px_150px_minmax(0,1.4fr)_34px] items-center gap-2.5 rounded-lg px-2.5 transition-colors hover:bg-accent active:bg-[var(--bg-active)]" title={f.path} onClick={() => onOpen(f.path)}
+          {sorted.map((f) => (
+            <div key={f.path} className="grid h-12 cursor-pointer grid-cols-[30px_minmax(0,1fr)_90px_150px_minmax(0,1.4fr)_34px] items-center gap-2.5 rounded-[10px] px-2.5 transition-colors hover:bg-accent active:bg-[var(--bg-active)]" title={f.path} onClick={() => onOpen(f.path)}
               onContextMenu={(e) => { e.preventDefault(); setRowMenu({ x: e.clientX, y: e.clientY, path: f.path }); }}>
-              <FileGlyph name={f.name} isDir={false} size={22} />
-              <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-medium">{f.name}</span>
+              <FileGlyph name={f.name} isDir={false} size={24} tag />
+              <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[13.5px] font-medium text-foreground">{f.name}</span>
               <span className="overflow-hidden text-ellipsis whitespace-nowrap text-xs text-muted-foreground tabular-nums">{fmtBytes(f.size)}</span>
               <span className="overflow-hidden text-ellipsis whitespace-nowrap text-xs text-muted-foreground tabular-nums">{f.mtime}</span>
               <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11.5px] text-muted-foreground">{parentDir(f.path)}</span>
