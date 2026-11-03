@@ -90,8 +90,6 @@ function Shell() {
   /* 打开压缩包时的阶段反馈:复合归档(.tar.xz 这类)要先解一层裸流,不能让用户对着空白等 */
   const [opening, setOpening] = useState<OpenProgress | null>(null);
   const [openingShown, setOpeningShown] = useState(false);
-  /* 侧栏「压缩预设」入口:用 nonce 驱动设置页跳转,避免用户手动换分类后又被拉回 */
-  const [settingsJump, setSettingsJump] = useState<{ cat: string; n: number } | null>(null);
   const [recents, setRecents] = useState<string[]>([]);
   /* 各浏览标签的搜索词(提升到 Shell:胶囊标签条常驻搜索框与页内搜索框共用同一状态) */
   const [tabQueries, setTabQueries] = useState<Record<string, string>>({});
@@ -138,12 +136,6 @@ function Shell() {
     const nu = Math.min(SB_MAX, Math.max(SB_MIN, Math.round(w) || SB_MIN));
     setSbW(nu);
     void window.tz.setSettings({ sidebarWidth: nu });
-  }, []);
-
-  /* 压缩预设入口:切到设置页并定位到「解压缩设置」分类 */
-  const goPreset = useCallback(() => {
-    setSettingsJump((j) => ({ cat: 'compress', n: (j?.n ?? 0) + 1 }));
-    setView('settings');
   }, []);
 
   const api: AppApi = {
@@ -613,7 +605,6 @@ function Shell() {
         width={sbW}
         onResize={resizeSidebar}
         onCollapse={collapseSidebar}
-        onPreset={goPreset}
         runningCount={runningCount}
         activeArchive={activeTab ? basename(activeTab.archive || activeTab.dir || '') : null}
         onNav={(v) => { if (v !== 'browse' || tabs.length) setView(v); }}
@@ -683,7 +674,7 @@ function Shell() {
         ) : view === 'tasks' ? (
           <TasksPage openArchive={(p) => void openInTab(p)} />
         ) : (
-          <SettingsPage jump={settingsJump} />
+          <SettingsPage />
         )}
         </div>
       </div>
