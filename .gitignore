@@ -13,6 +13,10 @@ _ref_nanazip/
 # 产品与仓库只保留 TongZipEngine.exe + 7z.dll + 兜底 7za.exe
 engine/7z.exe
 
+# 实验性 Electron 安装器外壳:界面已达标,但 /S 静默链路在本机未打通、
+# 且安装包会涨到 168MB+,暂不入库(保留在本地待后续验证)
+build/installer-shell/
+
 # 根目录调试产物:CDP 探针脚本、运行截图、临时压缩包一律不入库
 /tzm*
 /_nav.mjs

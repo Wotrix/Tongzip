@@ -182,6 +182,10 @@ class InstallerForm : Form
     enum Page { Welcome, Progress, Done, Error }
 
     const int W = 620, H = 560;
+    /* 2 倍超采样:内部按 1240×1120 绘制再缩回窗口。GDI+ 在 1 倍像素下字体和圆角边缘明显发虚,
+       放大一档绘制是 WinForms 能做到的最接近网页的细腻度 */
+    const int SS = 2;
+    Bitmap frame;
 
     Page page = Page.Welcome;
     bool agree = false;
@@ -236,6 +240,18 @@ class InstallerForm : Form
         }
     }
 
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        /* 句柄就绪后才裁剪圆角(构造函数里设会因 GetHrgn 失败打断初始化) */
+        try
+        {
+            using (Region r = Region.FromHrgn(Native.CreateRoundRectRgn(0, 0, W + 1, H + 1, 28, 28)))
+                Region = r;
+        }
+        catch { }
+    }
+
     void Layout()
     {
         rClose = new Rectangle(W - 46, 12, 30, 30);
@@ -252,25 +268,36 @@ class InstallerForm : Form
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        Graphics g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        PaintShell(g);
-        if (page == Page.Welcome) PaintWelcome(g);
-        else if (page == Page.Progress) PaintProgress(g);
-        else if (page == Page.Done) PaintDone(g);
-        else PaintError(g);
-        PaintClose(g);
+        if (frame == null) frame = new Bitmap(W * SS, H * SS, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (Graphics g = Graphics.FromImage(frame))
+        {
+            g.Clear(Color.White);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.ScaleTransform(SS, SS);
+            PaintShell(g);
+            if (page == Page.Welcome) PaintWelcome(g);
+            else if (page == Page.Progress) PaintProgress(g);
+            else if (page == Page.Done) PaintDone(g);
+            else PaintError(g);
+            PaintClose(g);
+        }
+        e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        e.Graphics.DrawImage(frame, new Rectangle(0, 0, W, H));
     }
+
+    protected override void OnPaintBackground(PaintEventArgs e) { /* 全部自绘,不刷底色 */ }
 
     void PaintShell(Graphics g)
     {
-        using (Region reg = Region.FromHrgn(Native.CreateRoundRectRgn(0, 0, W + 1, H + 1, 14, 14)))
-            Region = reg;
         Rectangle full = new Rectangle(0, 0, W, H);
+        /* 背景做成圆角矩形,与窗口 Region 一致,避免边缘露出直角白块 */
+        using (GraphicsPath bgp = C.Round(full, 14))
         using (LinearGradientBrush bg = new LinearGradientBrush(full, Color.White, Color.FromArgb(0xF6, 0xF4, 0xFD), 45f))
-            g.FillRectangle(bg, full);
+            g.FillPath(bg, bgp);
 
         // 右上装饰:三块淡紫圆角,模拟图一的抽象几何
         GraphicsState st = g.Save();
