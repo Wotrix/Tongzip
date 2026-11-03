@@ -30,8 +30,8 @@
   --border: #e8e7f1;
   --input: #e8e7f1;
 
-  /* 品牌主色 #6B69D6(与设置页六色预设一致;violet=基准) */
-  --primary: #6b69d6;
+  /* 品牌主色 竹影紫 #5A36DE(与设置页六色预设一致;violet=基准) */
+  --primary: #5a36de;
   --primary-foreground: #ffffff;
   --ring: color-mix(in srgb, var(--primary) 45%, transparent);
 
@@ -73,7 +73,7 @@
   --input: oklch(1 0 0 / 15%);
 
   /* 深色下 accent 提亮(旧版深色统一成蓝色,迁移后各 accent 保持本色) */
-  --primary: #9492e8;
+  --primary: #7c5cf0;
   --ring: color-mix(in srgb, var(--primary) 55%, transparent);
 
   &[data-accent='blue']   { --primary: color-mix(in srgb, #2b6ef4 85%, #fff); }

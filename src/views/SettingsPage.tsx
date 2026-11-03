@@ -28,7 +28,7 @@ const CATS = [
 type CatId = typeof CATS[number]['id'] | 'about';
 
 const ACCENTS: { v: AccentKey; label: string; color: string }[] = [
-  { v: 'violet', label: '品牌紫', color: '#6b69d6' },
+  { v: 'violet', label: '竹影紫', color: '#5a36de' },
   { v: 'blue', label: '品牌蓝', color: '#2b6ef4' },
   { v: 'orange', label: '活力橙', color: '#f0862b' },
   { v: 'cyan', label: '青碧', color: '#14b0c4' },

@@ -1,6 +1,6 @@
 /* =====================================================================
    TongZip Design System — "现代文件工具"
-   Light First · 白底中性灰 · 品牌色 #6B69D6(可切换) · 克制装饰 · 精确
+   Light First · 白底中性灰 · 竹影紫 Accent #5A36DE(可切换) · 克制装饰 · 精确
    ===================================================================== */
 
 :root {
@@ -14,8 +14,8 @@
   --panel: #ffffff;
   --floating: #ffffff;
 
-  /* 品牌主色 #6B69D6 — 改 --accent 一处,其余派生色自动跟随 */
-  --accent: #6b69d6;
+  /* 品牌紫 竹影紫 #5A36DE — 改 --accent 一处,其余派生色自动跟随 */
+  --accent: #5a36de;
   --accent-hover: color-mix(in srgb, var(--accent) 90%, #fff); /* 悬停:提亮而非混黑(混黑发闷显脏),与深色主题同语言 */
   --accent-soft: color-mix(in srgb, var(--accent) 12%, #fff);
   --accent-ink: #ffffff;
@@ -44,7 +44,7 @@
 
   /* 文件类型色(一类一色,与 FileGlyph 分流同名) */
   --fx-folder: #f6b545;
-  --fx-archive: #6b69d6;
+  --fx-archive: #5a36de;
   --fx-code: #14a8b0;
   --fx-image: #e06fb0;
   --fx-doc: #6f6bd8;
@@ -69,7 +69,7 @@
   --shadow-card: 0 1px 2px rgba(32, 32, 43, .04), 0 6px 18px -12px rgba(32, 32, 43, .10);
   --shadow-sheet: 0 16px 44px rgba(32, 32, 43, .14), 0 2px 8px rgba(32, 32, 43, .06);
   /* 对话框浮层:柔和品牌色淡染阴影;末尾 0.5px 描边靠 accent 混色勾出精致轮廓 */
-  --shadow-modal: 0 22px 64px -14px rgba(70, 68, 150, .26), 0 8px 22px -8px rgba(70, 68, 150, .14), 0 0 0 .5px color-mix(in srgb, var(--accent) 14%, transparent);
+  --shadow-modal: 0 22px 64px -14px rgba(60, 40, 140, .28), 0 8px 22px -8px rgba(60, 40, 140, .16), 0 0 0 .5px color-mix(in srgb, var(--accent) 14%, transparent);
 
   /* 右键菜单/浮层毛玻璃表面(Win11 原生观感) */
   --mica-bg: rgba(246, 247, 249, .82);
@@ -105,10 +105,10 @@
   --ink-2: #aea9bd;
   --ink-3: #7e7a8d;
   --ink-disabled: #5c5869;
-  --accent: #9492e8;
+  --accent: #7c5cf0;
   --accent-hover: color-mix(in srgb, var(--accent) 80%, #fff);
   --accent-soft: color-mix(in srgb, var(--accent) 20%, #1c1b22);
-  --accent-ink: #17171d;
+  --accent-ink: #ffffff;
   --bg-select: color-mix(in srgb, var(--accent) 24%, #1c1b22);
   --ring: color-mix(in srgb, var(--accent) 40%, transparent);
   --danger: #ef6f7d;
@@ -118,7 +118,7 @@
   --ok: #3cc795;
   --ok-soft: #1e3329;
   --fx-folder: #e8a83e;
-  --fx-archive: #9492e8;
+  --fx-archive: #7c5cf0;
   --fx-code: #3ec2c9;
   --fx-image: #d97fb4;
   --fx-doc: #9d97ec;
