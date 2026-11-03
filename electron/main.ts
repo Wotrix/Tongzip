@@ -275,6 +275,13 @@ function pushFeed(): void {
   }
 }
 
+/** 向所有窗口广播一条事件:打开归档的阶段进度走这里(与任务进度 send 分开,不写快照与历史) */
+function broadcast(channel: string, data: unknown): void {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.webContents.send(channel, data);
+  }
+}
+
 function send(ev: ProgressEvent): void {
   /* 快照维护:任务窗口打开瞬间靠它回放已在跑的任务;终态 6s 后清理
    * taskFeed/feedPending 一律存剔除 log 的副本:log 是引擎原始输出行,属跨进程边界
@@ -575,9 +582,11 @@ function ghLatestRelease(): Promise<{ tag: string; url: string } | null> {
 
 function installIpc(): void {
   ipcMain.handle('tz:engine-detect', wrap(() => detectEngine(store.get('enginePath') as string | null)));
-  ipcMain.handle('tz:archive-list', wrap((a: { archive: string; password?: string }) => {
+  ipcMain.handle('tz:archive-list', wrap(async (a: { archive: string; password?: string }) => {
     assertZipPw(a.archive, a.password); // ISS-02:ZIP 非 ASCII 口令提前定性,不透传引擎裸错
-    return listArchive(a.archive, a.password);
+    /* 阶段实时广播:复合归档(.tar.xz 这类)要先解一层裸流,
+       不报进度的话用户点了之后只看到「没反应」,以为软件卡死了 */
+    return listArchive(a.archive, a.password, (p) => broadcast('tz:open-progress', p));
   }));
   ipcMain.handle('tz:compress', wrap(async (job: CompressJob) => {
     if (!job.output) throw new EngineError(ERR.NO_OUTPUT, '缺少输出路径。');

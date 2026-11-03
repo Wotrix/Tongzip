@@ -5,7 +5,7 @@
  * 对话框(压缩/解压/密码/确认)全局唯一,由 Shell 编排。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractConflict, ExtractJob, JobKind, Settings } from '@shared/types';
+import type { ArchiveEntry, ArchiveFormat, ArchiveInfo, ExtractConflict, ExtractJob, JobKind, OpenProgress, Settings } from '@shared/types';
 import { ERR, isArchiveExt, tokenToFormat } from '@shared/types';
 import Home from './views/Home';
 import Browser, { type BrowserActions, type NavState } from './views/Browser';
@@ -87,6 +87,9 @@ function Shell() {
   const [rename, setRename] = useState<{ archive: string; error?: string | null } | null>(null);
   /* ask 解压预检发现目标同名文件:交给独立冲突小窗,由主进程在用户选择后启动任务 */
   const [engineWarn, setEngineWarn] = useState<string | null>(null);
+  /* 打开压缩包时的阶段反馈:复合归档(.tar.xz 这类)要先解一层裸流,不能让用户对着空白等 */
+  const [opening, setOpening] = useState<OpenProgress | null>(null);
+  const [openingShown, setOpeningShown] = useState(false);
   const [recents, setRecents] = useState<string[]>([]);
   /* 各浏览标签的搜索词(提升到 Shell:胶囊标签条常驻搜索框与页内搜索框共用同一状态) */
   const [tabQueries, setTabQueries] = useState<Record<string, string>>({});
@@ -214,6 +217,19 @@ function Shell() {
     }
   }), [toast]);
 
+  /* ---------- 打开进度反馈:阶段事件来自主进程(listArchive 的 onStage 广播) ---------- */
+  useEffect(() => window.tz.onOpenProgress((p) => {
+    /* 只认当前正在打开的那个包,避免后台标签刷新时串台 */
+    setOpening((cur) => (cur && cur.archive === p.archive && p.phase !== 'done' ? p : cur));
+  }), []);
+
+  /* 延迟出现:秒开的小包不闪遮罩,真正需要等的(嵌套/大包)才给反馈 */
+  useEffect(() => {
+    if (!opening) { setOpeningShown(false); return; }
+    const t = setTimeout(() => setOpeningShown(true), 260);
+    return () => clearTimeout(t);
+  }, [opening]);
+
   /* ---------- 打开压缩包:已开则切换,否则新标签(含密码重试) ---------- */
   const createTab = useCallback((archive: string, info: ArchiveInfo, shellOpened = false) => {
     const id = `tab-${++tabSeq.current}`;
@@ -241,7 +257,8 @@ function Shell() {
       if (shellOpened) setTabs((ts) => ts.map((t) => (t.id === found.id ? { ...t, shellOpened: true } : t)));
       setActiveId(found.id); setView('browse'); return;
     }
-    const r = await window.tz.listArchive(archive, password);
+    setOpening({ phase: 'reading', label: '正在读取压缩包…', archive });
+    const r = await window.tz.listArchive(archive, password).finally(() => setOpening(null));
     if (r.ok) {
       createTab(archive, r.data, shellOpened);
       pushRecent(archive);
@@ -250,7 +267,8 @@ function Shell() {
     }
     if (r.code === ERR.NEED_PASSWORD) {
       api.askPassword(archive, async (p) => {
-        const rr = await window.tz.listArchive(archive, p);
+        setOpening({ phase: 'reading', label: '正在读取压缩包…', archive });
+        const rr = await window.tz.listArchive(archive, p).finally(() => setOpening(null));
         if (rr.ok) {
           createTab(archive, rr.data);
           pushRecent(archive);
@@ -605,6 +623,18 @@ function Shell() {
         )}
 
         <div className="content-panel">
+        {openingShown && opening && (
+          <div className="opening-overlay" role="status" aria-live="polite">
+            <div className="opening-card">
+              <span className="opening-spin" aria-hidden />
+              <div className="min-w-0">
+                <div className="opening-label">{opening.label}</div>
+                <div className="opening-file" title={opening.archive}>{basename(opening.archive)}</div>
+              </div>
+            </div>
+            <div className="opening-track"><i className="opening-indet" /></div>
+          </div>
+        )}
         {view === 'browse' && tabs.length > 0 ? (
           <>
             <TabBar tabs={tabs} activeId={activeId}

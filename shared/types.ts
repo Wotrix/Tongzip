@@ -106,6 +106,24 @@ export interface ArchiveInfo {
   entries: ArchiveEntry[];
   /** 是否包含加密内容 */
   hasEncrypted: boolean;
+  /**
+   * 实际被解析的内层归档路径。
+   * 外层是裸压缩流(.tar.xz / .tar.gz 这类)时,7-Zip 看不到内层条目,
+   * 引擎会先解一层再列目录;此时 container=用户打开的文件、innerArchive=真正解析的那个归档。
+   */
+  innerArchive?: string;
+  /** 用户打开的外层文件路径(嵌套时与 innerArchive 不同) */
+  container?: string;
+}
+
+/** 打开压缩包(列表加载)阶段的实时反馈,供渲染层画加载动画 */
+export interface OpenProgress {
+  /** reading=读外层 / unwrap=解外层裸压缩流 / listing=列条目 / done=完成 */
+  phase: 'reading' | 'unwrap' | 'listing' | 'done';
+  /** 人可读阶段文案,直接展示给用户 */
+  label: string;
+  /** 用户打开的归档绝对路径,供渲染层匹配对应标签页 */
+  archive: string;
 }
 
 /** 条目预览结果(主进程解压单文件后归类) */

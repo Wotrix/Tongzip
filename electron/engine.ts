@@ -10,7 +10,7 @@ import { spawn, execFile, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import type {
   ArchiveEntry,
   ArchiveFormat,
@@ -22,6 +22,7 @@ import type {
   ExtractJob,
   GuardLimits,
   JobKind,
+  OpenProgress,
   ProgressEvent,
 } from '../shared/types';
 import { DEFAULT_GUARD, ERR, FULL_ENGINE_EXTS, isArchiveExt, isCreatableFormat, ZIP_PW_OK } from '../shared/types';
@@ -396,17 +397,95 @@ function interpretFailure(code: number, stdout: string): { message: string; need
 }
 
 /* ------------------------------------------------------------------ */
+/* 复合归档(嵌套)解析                                                  */
+/* .tar.xz / .tar.gz 这类文件外层是「裸压缩流」:7-Zip 只能看到一条无   */
+/* 名的流,列表 0 条目、解压只得到 .tar。引擎先解外层拿到内层归档,再对 */
+/* 内层做列表/解压/预览/测试,与 NanaZip、Bandizip 的行为保持一致。     */
+/* ------------------------------------------------------------------ */
+
+/** 外层是裸压缩流的复合归档扩展名(只有这些才需要解一层,避免给 7z/zip 白跑) */
+const WRAPPED_EXT_RE = /\.(tar\.(gz|bz2|xz|zst|lzma)|tgz|tbz|tbz2|txz|tzst|tlz)$/i;
+
+/** 每个外层归档一个稳定缓存目录:同一文件(路径+大小+mtime)只解一次 */
+function nestCacheDir(archive: string): string {
+  let key = `${archive}|0|0`;
+  try { const st = fs.statSync(archive); key = `${archive}|${st.size}|${Math.round(st.mtimeMs)}`; } catch { /* 文件读不到时用兜底 key */ }
+  return path.join(os.tmpdir(), 'TongZip', 'nest', createHash('sha1').update(key).digest('hex').slice(0, 16));
+}
+
+/** 缓存目录里已解出的内层归档:取最大的可识别归档文件 */
+function findInnerArchive(dir: string): string | null {
+  let names: string[];
+  try { names = fs.readdirSync(dir); } catch { return null; }
+  let best: { p: string; size: number } | null = null;
+  for (const n of names) {
+    const p = path.join(dir, n);
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile()) continue;
+      if (!isArchivePath(p)) continue;
+      if (!best || st.size > best.size) best = { p, size: st.size };
+    } catch { /* 不可读条目跳过 */ }
+  }
+  return best ? best.p : null;
+}
+
+/** 解外层裸流到缓存目录,返回内层归档路径;解不出内层归档返回 null */
+async function unwrapLayer(archive: string, password?: string): Promise<string | null> {
+  const dir = nestCacheDir(archive);
+  const hit = findInnerArchive(dir);
+  if (hit) return hit;
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { return null; }
+  const args = ['x', '-y', '-bso0', '-bsp0'];
+  if (password) args.push(`-p${password}`);
+  args.push(archive, `-o${dir}`);
+  try {
+    await probeArgs(args, await engineFor(archive));
+  } catch {
+    /* 解不出东西就把空目录清掉,避免留下垃圾;调用方回退用原路径 */
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+    return null;
+  }
+  return findInnerArchive(dir);
+}
+
+/**
+ * 解析出真正可操作的归档路径。
+ * 列表阶段解过一次后,后续解压/预览/测试都命中缓存,不会重复解压。
+ */
+export async function resolveTarget(
+  archive: string,
+  password?: string,
+  onStage?: (p: OpenProgress) => void,
+): Promise<string> {
+  const hit = findInnerArchive(nestCacheDir(archive));
+  if (hit) return hit;
+  if (!WRAPPED_EXT_RE.test(archive)) return archive;
+  onStage?.({ phase: 'unwrap', label: '正在解压索引（外层是压缩流）…', archive });
+  const inner = await unwrapLayer(archive, password);
+  return inner ?? archive;
+}
+
+/* ------------------------------------------------------------------ */
 /* 列目录(7z l -slt 块格式,解析稳定)                                 */
 /* ------------------------------------------------------------------ */
 
-export async function listArchive(archive: string, password?: string): Promise<ArchiveInfo> {
+export async function listArchive(
+  archive: string,
+  password?: string,
+  onStage?: (p: OpenProgress) => void,
+): Promise<ArchiveInfo> {
+  onStage?.({ phase: 'reading', label: '正在读取压缩包…', archive });
+  /* 复合归档先解一层,否则 7-Zip 只会报一条无名流,列表恒为空 */
+  const target = await resolveTarget(archive, password, onStage);
+  onStage?.({ phase: 'listing', label: '正在列出条目…', archive });
   const args = ['l', '-slt'];
   if (password) args.push(`-p${password}`);
-  args.push(archive);
+  args.push(target);
   let stdout: string;
   try {
     /* rar/iso 等格式要用完整引擎才列得出来 */
-    stdout = (await probeArgs(args, await engineFor(archive))).stdout;
+    stdout = (await probeArgs(args, await engineFor(target))).stdout;
   } catch (err) {
     const e = err as { code?: string; stdout?: string; message?: string };
     if (e.code === 'ENOENT') throw new EngineError(ERR.ENGINE_MISSING, '压缩引擎未就绪。');
@@ -418,13 +497,16 @@ export async function listArchive(archive: string, password?: string): Promise<A
   const info = parseSlt(stdout);
   /* zip 系:7za 的 Modified 来自本地头,缺失/置 0 时用中央目录(权威源)纠偏 */
   if (/^zip/i.test(info.type) && info.entries.some((e) => !e.mtime || e.mtime.startsWith('1980-01-01'))) {
-    const cd = zipCentralTimes(archive);
+    const cd = zipCentralTimes(target);
     if (cd.size) for (const e of info.entries) {
       if (e.mtime && !e.mtime.startsWith('1980-01-01')) continue;
       const t = cd.get(e.path) ?? cd.get(e.path.toLowerCase()) ?? [...cd].find(([k]) => k.toLowerCase() === e.path.toLowerCase())?.[1];
       if (t) e.mtime = t;
     }
   }
+  /* 嵌套时把两层路径都带回去:渲染层展示与后续操作各自取用 */
+  if (target !== archive) { info.innerArchive = target; info.container = archive; }
+  onStage?.({ phase: 'done', label: '', archive });
   return info;
 }
 
@@ -488,12 +570,16 @@ function parseSlt(stdout: string): ArchiveInfo {
     const mode = (b['Mode'] ?? '').trim();
     const linkTo = (b['Symbolic Link'] ?? '').trim() || (b['Hard Link'] ?? '').trim();
     const isLink = /^l/.test(mode) || linkTo !== '';
+    /* 目录判定必须三处取并集:7z/zip 给 Attributes='D....',
+       而 tar 系**根本不输出 Attributes**,只有 Folder='+' 与 Mode='drwxrwxrwx'。
+       只认 Attributes 大写 D 会让 tar 里所有目录变成 0 字节文件,双击进不去(实测) */
+    const isDir = attr.startsWith('D') || (b['Folder'] ?? '').trim() === '+' || /^d/.test(mode);
     const slash = p.lastIndexOf('/');
     entries.push({
       path: p,
       dir: slash >= 0 ? p.slice(0, slash + 1) : '',
       name: slash >= 0 ? p.slice(slash + 1) : p,
-      isDir: attr.startsWith('D'),
+      isDir,
       size,
       packed,
       mtime: (b['Modified'] ?? '').trim(),
@@ -1289,6 +1375,10 @@ export async function runExtract(job: ExtractJob, onProgress: ProgressFn): Promi
       }
       preflightExtract(job, info);
 
+      /* 复合归档(.tar.xz / .tar.gz 这类)先解一层再动手:列表阶段已经解出过就命中缓存,
+         零额外成本。不解这层的话解压只落下一个 .tar,与用户在列表里看到的内容不一致 */
+      const src = await resolveTarget(job.archive, job.password);
+
       fs.mkdirSync(path.dirname(stageDir), { recursive: true });
       txnUpsert({ id: uid, archive: destRoot, tmp: stageDir, stage: 'staged', kind: 'extract', at: Date.now() });
 
@@ -1296,7 +1386,7 @@ export async function runExtract(job: ExtractJob, onProgress: ProgressFn): Promi
       /* 覆盖策略(-aoa/-aos/-aou)不再下发:解压目标是空暂存目录,不存在冲突;
          与 dest 既有文件的取舍改由 commitExtract 按用户模式执行(语义等价且可回退) */
       if (job.password) args.push(`-p${job.password}`); // 密码仅能走 argv,见 compressArgs 内实测说明
-      args.push(job.archive);
+      args.push(src);
       if (job.entries?.length) args.push(...job.entries);
       args.push(`-o${stageDir}`);
 
@@ -1319,7 +1409,7 @@ export async function runExtract(job: ExtractJob, onProgress: ProgressFn): Promi
         if (guardAbort) handle.proc?.kill('SIGKILL');
       }, Math.max(50, guard.watchIntervalMs));
 
-      const r = await runStep(handle, taskId, 'extract', args, onProgress, await engineFor(job.archive));
+      const r = await runStep(handle, taskId, 'extract', args, onProgress, await engineFor(src));
       if (guardAbort) {
         return emitError(taskId, 'extract', onProgress,
           `资源防护熔断:${guardAbort}。已安全中止,原归档未受影响,半成品输出已清理。`, ERR.GUARD_LIMIT);
@@ -1417,13 +1507,15 @@ export async function extractSingleToTemp(archive: string, entry: string, passwo
      递归清理,一旦逃逸等价于「预览顺手删用户目录」(阶段 3.2 修复的 P0 缺陷) */
   const parts = sanitizeEntryPath(entry);
   if (!parts) throw new EngineError(ERR.UNSAFE_PATH, '非法条目路径。');
+  /* 复合归档要用内层:列表里的条目名来自内层归档,拿外层去提取必然找不到 */
+  const src = await resolveTarget(archive, password);
   const dest = path.join(os.tmpdir(), 'TongZip', randomUUID().slice(0, 8));
   fs.mkdirSync(dest, { recursive: true });
   const args = ['x', '-y', '-spd'];
   if (password) args.push(`-p${password}`);
-  args.push(archive, entry, `-o${dest}`);
+  args.push(src, entry, `-o${dest}`);
   try {
-    await probeArgs(args, await engineFor(archive));
+    await probeArgs(args, await engineFor(src));
   } catch (err) {
     const e = err as { stdout?: string; message?: string };
     const why = interpretFailure(2, (e.stdout ?? '') + (e.message ?? ''));
@@ -1531,13 +1623,15 @@ export async function runTest(archive: string, password: string | undefined, onP
   emitStart(taskId, 'test', onProgress);
   const args = ['t', '-y'];
   if (password) args.push(`-p${password}`); // 密码仅能走 argv,见 compressArgs 内实测说明
-  args.push(archive);
+  /* 复合归档测内层:只测外层压缩流等于没验证内容是否完好 */
+  const src = await resolveTarget(archive, password);
+  args.push(src);
   (async () => {
     let release: (() => void) | null = null;
     try {
       release = await acquireHeavySlot(handle); // 完整性测试同样吃 CPU/磁盘,纳入重型并发闸(3.2)
       if (handle.cancelled) return finishCancel(taskId, 'test', onProgress);
-      const r = await runStep(handle, taskId, 'test', args, onProgress, await engineFor(archive));
+      const r = await runStep(handle, taskId, 'test', args, onProgress, await engineFor(src));
       if (handle.cancelled) return finishCancel(taskId, 'test', onProgress);
       if (r.code > 1) {
         const why = interpretFailure(r.code, r.stdout);

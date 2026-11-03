@@ -2,7 +2,7 @@
 
 import type {
   AppAbout, ArchiveFile, ArchiveInfo, AssociationStatus, CompressJob, ConflictChoice, ConflictRequest, EngineInfo, EntryPreview, ExtractJob, ExtractStart, FolderEntry,
-  IpcResult, LaunchPayload, PersistedTask, ProgressEvent, ScanProgress, Settings, ShellState, TxnRecoveryInfo, UpdateCheck,
+  IpcResult, LaunchPayload, OpenProgress, PersistedTask, ProgressEvent, ScanProgress, Settings, ShellState, TxnRecoveryInfo, UpdateCheck,
 } from '@shared/types';
 
 declare global {
@@ -78,6 +78,8 @@ declare global {
       onLaunch(fn: (p: LaunchPayload) => void): () => void;
       onProgress(fn: (ev: ProgressEvent) => void): () => void;
       onScanProgress(fn: (p: ScanProgress) => void): () => void;
+      /** 打开压缩包(列表加载)的阶段进度:复合归档要先解一层裸流 */
+      onOpenProgress(fn: (p: OpenProgress) => void): () => void;
       /** 归档修改事务启动恢复通知(崩溃遗留的还原/清理结果) */
       onTxnRecovery(fn: (info: TxnRecoveryInfo) => void): () => void;
       pathForFile(file: File): string;

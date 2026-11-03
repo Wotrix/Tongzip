@@ -500,6 +500,47 @@ function assert(cond: unknown, msg: string): asserts cond {
   assert(!fs.existsSync(ipZst) && ip5Msg.length > 0 && !/^引擎执行失败 \(code \d+\)$/.test(ip5Msg),
     `IP5 tar.zst 绕过预检直连引擎:无半成品且失败 message 带原因 (${ip5Msg.slice(0, 60)})`);
 
+  /* ============ N 系列:复合归档(嵌套)必须解到内层 ============ */
+  /* 根因:xz/gzip/bzip2 是「裸压缩流」,7z 只报一条无名的流 → 列表恒空
+     (UI 显示"空文件夹")、解压只落一个 .tar。引擎先解外层拿到内层归档再操作,
+     与 NanaZip/Bandizip 行为一致。tar 系还不输出 Attributes,目录只能靠 Folder/Mode 判。 */
+  // 用独立样本:前面的 G 系列已把 outGz 的内层解出并缓存,拿它测不到 unwrap 阶段
+  const outGzN = path.join(root, 'nest-pkg.tar.gz');
+  let gnd = false; let gne = '';
+  await runCompress(
+    { sources: [src], output: outGzN, format: 'tar.gz', level: 1, dict: '16m', solid: 'auto', multiThread: false },
+    (ev) => { if (ev.status === 'done') gnd = true; if (ev.status === 'error') gne = ev.message ?? ''; },
+  );
+  for (let i = 0; i < 160 && !gnd && !gne; i++) await new Promise((r) => setTimeout(r, 50));
+  assert(gnd && fs.existsSync(outGzN), `N0 嵌套样本生成 (${gne})`);
+
+  const nestStages: string[] = [];
+  const gzInfo = await listArchive(outGzN, undefined, (p) => nestStages.push(p.phase));
+  assert(gzInfo.entries.length >= 2, `N1 tar.gz 列表能看到内层条目 count=${gzInfo.entries.length}`);
+  assert(!!gzInfo.innerArchive && gzInfo.container === outGzN,
+    `N2 tar.gz 标记嵌套 inner=${gzInfo.innerArchive ? 'yes' : 'no'} container=${gzInfo.container === outGzN}`);
+  assert(gzInfo.entries.some((e) => e.isDir),
+    `N3 tar 目录条目 isDir 成立(tar 不输出 Attributes,须看 Folder/Mode)`);
+  assert(nestStages.includes('unwrap') && nestStages.includes('listing'),
+    `N4 打开阶段流上报 unwrap+listing (${nestStages.join('>')})`);
+
+  // N5-N7 解压直接给最终文件,不再只落一个 .tar
+  const nestOut = path.join(root, 'nest-out');
+  fs.mkdirSync(nestOut, { recursive: true });
+  let ndone = false; let nerr = '';
+  await runExtract({ archive: outGzN, dest: nestOut, overwrite: 'overwrite' },
+    (ev) => { if (ev.status === 'done') ndone = true; if (ev.status === 'error') nerr = ev.message ?? ''; });
+  for (let i = 0; i < 200 && !ndone && !nerr; i++) await new Promise((r) => setTimeout(r, 50));
+  assert(ndone, `N5 tar.gz 解压完成 (${nerr})`);
+  const nlanded = fs.readdirSync(nestOut, { recursive: true }).map(String);
+  assert(nlanded.some((f) => f.endsWith('a.txt')), `N6 解压直接得到内层文件 (${nlanded.join(',')})`);
+  assert(!nlanded.some((f) => f.endsWith('.tar')), `N7 解压没有只留下 .tar (${nlanded.join(',')})`);
+
+  // N8 缓存复用:同一文件二次打开不得再解一次外层
+  const again: string[] = [];
+  await listArchive(outGzN, undefined, (p) => again.push(p.phase));
+  assert(!again.includes('unwrap'), `N8 二次打开命中内层缓存,不重复解压 (${again.join('>')})`);
+
   /* ============ RC-14 挖出缺陷回归:reg delete /ve 必带 /f(静态护栏,不触注册表) ============ */
   // 根因:reg.exe 删"有子键+非空默认值"的键的 /ve 时无 /f 会弹交互确认,管道 stdio 下永久挂起,
   //       卡死 uninstallShell→installShell 整条链(RC-14 实测打包产物首次 shellInstall 卡死)。

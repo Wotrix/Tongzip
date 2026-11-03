@@ -4,7 +4,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   AppAbout, ArchiveFile, ArchiveInfo, AssociationStatus, CompressJob, ConflictChoice, ConflictRequest, EngineInfo, EntryPreview, ExtractJob, ExtractStart, FolderEntry,
-  IpcResult, LaunchPayload, PersistedTask, ProgressEvent, ScanProgress, Settings, ShellState, TxnRecoveryInfo, UpdateCheck,
+  IpcResult, LaunchPayload, OpenProgress, PersistedTask, ProgressEvent, ScanProgress, Settings, ShellState, TxnRecoveryInfo, UpdateCheck,
 } from '../shared/types';
 
 type Unsub = () => void;
@@ -131,6 +131,13 @@ const api = {
     const h = (_e: unknown, ev: ProgressEvent) => fn(ev);
     ipcRenderer.on('tz:progress', h);
     return () => ipcRenderer.off('tz:progress', h);
+  },
+
+  /** 打开压缩包(列表加载)的阶段进度:复合归档要先解一层裸流 */
+  onOpenProgress: (fn: (p: OpenProgress) => void): Unsub => {
+    const h = (_e: unknown, p: OpenProgress) => fn(p);
+    ipcRenderer.on('tz:open-progress', h);
+    return () => ipcRenderer.off('tz:open-progress', h);
   },
 
   /* 磁盘扫描进度流(「我的压缩包」页动画/进度数据源) */
