@@ -137,7 +137,7 @@ export default function Home({ recents, onOpen, onCompress, onCompressFolder, on
               )}
                 title={p} onClick={() => alive.has(p) && onOpen(p)}
                 onContextMenu={(e) => { e.preventDefault(); setRecentMenu({ x: e.clientX, y: e.clientY, path: p }); }}>
-                <FileGlyph name={basename(p)} isDir={false} size={24} />
+                <FileGlyph name={basename(p)} isDir={false} size={24} tag />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13.5px] text-foreground">{basename(p)}</span>
                   <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[11.5px] text-muted-foreground">{parentDir(p)}</span>

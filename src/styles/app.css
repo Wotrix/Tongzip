@@ -504,6 +504,14 @@ select.input { appearance: none; background: var(--bg) url("data:image/svg+xml;u
 
 /* ---------------- 动效辅助 ---------------- */
 
+/* 文件图标 + 右下角格式角标:角标继承图标色(fx-*),白描边保证压在任意底色上可读 */
+.fxg { position: relative; display: inline-flex; flex: none; }
+.fxg-tag {
+  position: absolute; right: -3px; bottom: -4px;
+  font-style: normal; font-weight: 800; line-height: 1; letter-spacing: .02em;
+  text-shadow: 0 0 2px var(--bg), 0 1px 2px var(--bg), 0 0 3px var(--bg);
+}
+
 @keyframes spin { to { transform: rotate(360deg); } }
 .spin { animation: spin 1s linear infinite; }
 .dz-folder { width: 26px; height: 26px; color: var(--fx-folder); margin: 0 auto 2px; display: block; }

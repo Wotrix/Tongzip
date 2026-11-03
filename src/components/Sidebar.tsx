@@ -9,7 +9,7 @@
  * 手柄:12px 隐形命中区(cursor-col-resize),平时无线(扁平无描边),仅拖拽中显品牌色细线作反馈
  */
 import { useRef } from 'react';
-import { IconHome, IconClock, IconArchive, IconTasks, IconSettings, IconFolderOpen, IconChevronRight, IconSidebar } from './icons';
+import { IconHome, IconClock, IconArchive, IconTasks, IconSettings, IconFolderOpen, IconChevronRight, IconSidebar, IconProperties } from './icons';
 import AppLogo from './AppLogo';
 import { PanelHandle, usePanelDrag } from './ui';
 import { cn } from '@/lib/utils';
@@ -36,7 +36,7 @@ const PULL_BACK_W = 96;
 
 const clampW = (w: number) => Math.min(SB_MAX, Math.max(SB_MIN, Math.round(w) || SB_MIN));
 
-export default function Sidebar({ view, onNav, runningCount, activeArchive, hidden = false, collapsed = false, onExpand, width = SB_DEFAULT, onResize, onCollapse }: {
+export default function Sidebar({ view, onNav, runningCount, activeArchive, hidden = false, collapsed = false, onExpand, width = SB_DEFAULT, onResize, onCollapse, onPreset }: {
   view: View;
   onNav: (v: View) => void;
   runningCount: number;
@@ -54,6 +54,8 @@ export default function Sidebar({ view, onNav, runningCount, activeArchive, hidd
   onResize?: (w: number) => void;
   /** 松手宽度低于收起阈值 */
   onCollapse?: () => void;
+  /** 底部「压缩预设」入口:跳到设置页的解压缩设置分类 */
+  onPreset?: () => void;
 }) {
   /* 拖动中的实时宽度:null=未拖,用 props.width 单一真相;
      window 级监听(见 usePanelDrag)保证竖条→面板分支切换时手势不断,拖程中宽度实时跟手 */
@@ -101,14 +103,19 @@ export default function Sidebar({ view, onNav, runningCount, activeArchive, hidd
           showRail ? 'opacity-100' : 'pointer-events-none opacity-0')}>
         <IconChevronRight className="size-[15px]" />
       </button>
-      {/* 品牌位:logo 悬停直接切换为「侧边栏」图标,点击即收起(无淡入淡出) */}
-      <div className={cn('px-1.5 pt-0.5 transition-opacity duration-150', fade)}>
+      {/* 品牌位:logo 悬停直接切换为「侧边栏」图标,点击即收起(无淡入淡出);
+          品牌名与版本号紧跟 logo 下方,按设计规档 V1 放在顶部 */}
+      <div className={cn('px-1.5 pt-0.5 pb-1 transition-opacity duration-150', fade)}>
         <button type="button" onClick={() => onCollapse?.()} onDoubleClick={() => onNav('home')}
           title="收起侧边栏"
-          className="group relative grid size-[30px] place-items-center rounded-[9px]">
-          <AppLogo className="size-[30px] group-hover:opacity-0" />
+          className="group relative grid size-[32px] place-items-center rounded-[9px]">
+          <AppLogo className="size-[32px] group-hover:opacity-0" />
           <IconSidebar className="absolute size-[17px] text-muted-foreground opacity-0 group-hover:opacity-100" />
         </button>
+        <div className="mt-2 px-0.5">
+          <b className="block text-[14.5px] font-bold leading-tight tracking-[.01em] text-foreground">TongZip</b>
+          <span className="mt-[3px] block text-[10.5px] tracking-[.06em] text-muted-foreground">v{appVersion}</span>
+        </div>
       </div>
 
       <div className={cn('flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto transition-opacity duration-150', fade)}>
@@ -140,11 +147,12 @@ export default function Sidebar({ view, onNav, runningCount, activeArchive, hidd
         )}
       </div>
 
-      {/* 品牌名与版本号同行显示于底部左侧 */}
-      <div className={cn('flex items-baseline gap-1.5 px-2.5 pb-0.5 transition-opacity duration-150', fade)}>
-        <b className="text-[13.5px] font-bold tracking-[.01em] text-foreground">TongZip</b>
-        <span className="text-[11px] tracking-[.06em] text-muted-foreground">v{appVersion}</span>
-      </div>
+      {/* 底部:压缩预设入口(跳转设置页「解压缩设置」分类) */}
+      <button type="button" onClick={onPreset} title="设置默认压缩格式与等级"
+        className={cn('flex h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-[var(--bg-active)]', fade)}>
+        <IconProperties className="size-[17px] shrink-0" />
+        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">压缩预设</span>
+      </button>
     </nav>
   );
 }

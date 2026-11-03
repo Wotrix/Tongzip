@@ -115,9 +115,14 @@ const applyAccent = (a: AccentKey) => {
   else document.documentElement.dataset.accent = a;
 };
 
-export default function SettingsPage() {
+export default function SettingsPage({ jump }: { jump?: { cat: string; n: number } | null }) {
   const toast = useToast();
   const [cat, setCat] = useState<CatId>('general');
+  /* 侧栏「压缩预设」入口:jump.n 变化时定位到指定分类(不监听则用户手动换类会被拉回) */
+  useEffect(() => {
+    if (!jump) return;
+    if (CATS.some((c) => c.id === (jump.cat as CatId))) setCat(jump.cat as CatId);
+  }, [jump]);
   const [s, setS] = useState<Settings | null>(null);         // 当前设置(改动即时落盘)
   const shellTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [shellOn, setShellOn] = useState(false);
