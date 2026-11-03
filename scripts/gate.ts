@@ -2,7 +2,7 @@
  * 阶段 3.5 — 一键质量门禁(Windows)
  * 按序执行六步,任何硬项失败 → 非零退出码;不允许跳步或以模拟结果顶替真实验证:
  *  1) typecheck        electron + renderer 双工程 tsc
- *  2) selftest         95 项功能/安全断言(Node 直调真实模块)
+ *  2) selftest         101 项功能/安全断言(Node 直调真实模块)
  *  3) build/dist       vite 构建 + electron-builder 打包(portable + nsis)
  *  4) 产物核查         安装包/portable 存在,引擎哈希一致,许可证与关键资源在位,
  *                      app.asar 内含 3.4 持久化代码(防止拿旧产物蒙混过关)
@@ -163,7 +163,7 @@ try {
   process.exit(1);
 }
 step('1/6 typecheck', typecheck);
-step('2/6 selftest(95 断言)', selftest);
+step('2/6 selftest(101 断言)', selftest);
 step('3/6 vite build + electron 打包', buildAndDist);
 step('4/6 产物核查(哈希/许可证/资源/代码同步)', auditArtifacts);
 step('5/6 真实崩溃演练', crashDrill);

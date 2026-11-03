@@ -20,6 +20,9 @@ const api = {
   /* 压缩包 */
   listArchive: (archive: string, password?: string): Promise<IpcResult<ArchiveInfo>> =>
     ipcRenderer.invoke('tz:archive-list', { archive, password }),
+  /** 双击进入包中包:把内层归档条目解出到稳定缓存路径并返回其绝对路径 */
+  openInner: (archive: string, entry: string, password?: string): Promise<IpcResult<string>> =>
+    ipcRenderer.invoke('tz:open-inner', { archive, entry, password }),
   scanArchives: (): Promise<IpcResult<ArchiveFile[]>> => ipcRenderer.invoke('tz:scan-archives'),
   compress: (job: CompressJob): Promise<IpcResult<{ taskId: string }>> =>
     ipcRenderer.invoke('tz:compress', job),

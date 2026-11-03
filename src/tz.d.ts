@@ -14,6 +14,8 @@ declare global {
       /** 用资源管理器打开程序安装目录 */
       openAppDir(): Promise<IpcResult<void>>;
       listArchive(archive: string, password?: string): Promise<IpcResult<ArchiveInfo>>;
+      /** 双击进入包中包:把内层归档条目解到稳定缓存,返回其绝对路径 */
+      openInner(archive: string, entry: string, password?: string): Promise<IpcResult<string>>;
       scanArchives(): Promise<IpcResult<ArchiveFile[]>>;
       compress(job: CompressJob): Promise<IpcResult<{ taskId: string }>>;
       extract(job: ExtractJob): Promise<IpcResult<ExtractStart>>;

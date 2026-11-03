@@ -65,8 +65,8 @@ interface HostApi {
   quickExtract(archive: string, destMode?: DestMode, entries?: string[], password?: string, totalBytes?: number,
     overwrite?: ExtractJob['overwrite']): Promise<void>;
   pickAndOpen(): Promise<void>;
-  /** 主窗:在标签中打开压缩包(文件夹标签内双击条目用) */
-  openInTab(archive: string): Promise<void>;
+  /** 主窗:在标签中打开压缩包(文件夹标签内双击条目、包中包解出的内层副本等) */
+  openInTab(archive: string, password?: string, shellOpened?: boolean, noRecent?: boolean): Promise<void>;
   registerReload(fn: (() => Promise<void>) | null): void;
 }
 
@@ -249,7 +249,7 @@ function Shell() {
     else if (id === activeId) setActiveId(next[Math.min(idx, next.length - 1)].id);
   }, [tabs, activeId]);
 
-  const openInTab = useCallback(async (archiveRaw: string, password?: string, shellOpened = false): Promise<void> => {
+  const openInTab = useCallback(async (archiveRaw: string, password?: string, shellOpened = false, noRecent = false): Promise<void> => {
     const archive = archiveRaw.replace(/\\/g, '/');
     const found = tabs.find((t) => t.archive === archive);
     if (found) {
@@ -261,7 +261,7 @@ function Shell() {
     const r = await window.tz.listArchive(archive, password).finally(() => setOpening(null));
     if (r.ok) {
       createTab(archive, r.data, shellOpened);
-      pushRecent(archive);
+      if (!noRecent) pushRecent(archive);
       if (password) api.cachePassword(archive, password);
       return;
     }
@@ -271,7 +271,7 @@ function Shell() {
         const rr = await window.tz.listArchive(archive, p).finally(() => setOpening(null));
         if (rr.ok) {
           createTab(archive, rr.data);
-          pushRecent(archive);
+          if (!noRecent) pushRecent(archive);
           api.cachePassword(archive, p);
           return true;
         }
@@ -824,6 +824,14 @@ function TabView({ tab, active, host, sbHidden, query, onQuery }: {
     onReveal: () => void window.tz.revealInExplorer(archive),
     onCompressAgain: () => host.openCompress({ sources: [archive] }),
     onRenameArchive: () => host.openRename(archive),
+    /* 包中包:内层是 %TEMP% 里的解出副本,不进最近列表(否则最近里一堆临时路径) */
+    onOpenInner: (entry) => {
+      void (async () => {
+        const r = await window.tz.openInner(archive, entry.path, host.lastPassword(archive));
+        if (!r.ok) { toast(r.message, 'err'); return; }
+        void host.openInTab(r.data, undefined, false, true);
+      })();
+    },
     onReload: () => void reload(),
     onToggleSidebar: () => host.toggleSidebar(),
   };

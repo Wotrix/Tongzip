@@ -16,7 +16,7 @@ import type {
 import { ERR, isArchiveExt, tokenToFormat } from '../shared/types';
 import {
   EngineError, cancelTask, configureGuard, configureTxnJournal, defaultOutputFor, detectEngine, extractConflicts, extractSingleToTemp,
-  inferFormat, isArchivePath, listArchive, pauseTask, preflightCompress, assertZipPw, previewEntry, quickExtractDest, recoverStaleTransactions,
+  inferFormat, isArchivePath, listArchive, materializeInner, pauseTask, preflightCompress, assertZipPw, previewEntry, quickExtractDest, recoverStaleTransactions,
   smartExtractDest, fullEngineInfo, sweepStaleTxnTmp,
   runCompress, runDelete, runExtract, runTest, totalSize,
 } from './engine';
@@ -589,6 +589,12 @@ function installIpc(): void {
        不报进度的话用户点了之后只看到「没反应」,以为软件卡死了 */
     return listArchive(a.archive, a.password, (p) => broadcast('tz:open-progress', p));
   }));
+  /* 双击进入包中包:把内层归档条目解到稳定缓存,返回路径供新标签打开 */
+  ipcMain.handle('tz:open-inner', wrap(async (a: { archive: string; entry: string; password?: string }) => {
+    assertZipPw(a.archive, a.password); // ISS-02:与列表同源的 ZIP 口令预检
+    return materializeInner(a.archive, a.entry, a.password);
+  }));
+
   ipcMain.handle('tz:compress', wrap(async (job: CompressJob) => {
     if (!job.output) throw new EngineError(ERR.NO_OUTPUT, '缺少输出路径。');
     preflightCompress(job); // ISS-02:不支持格式/密码字符集在启动引擎前明确拒绝

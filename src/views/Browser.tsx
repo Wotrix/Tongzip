@@ -6,6 +6,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ArchiveEntry, ArchiveInfo, EntryPreview } from '@shared/types';
+import { isArchiveExt } from '@shared/types';
 import {
   IconAdd, IconArchive, IconBack, IconChevronDown, IconForward, IconChevronRight, IconCopy,
   IconDelete, IconExtract, IconFolder, IconInfo, IconMore, IconOpen, IconRename, IconSearch, IconRefresh,
@@ -47,6 +48,8 @@ export interface BrowserActions {
   onTest(): void;
   onDelete(entries: string[]): void;
   onOpenFile(entry: ArchiveEntry): void;
+  /** 双击包中包:把该条目解出并在新标签打开 */
+  onOpenInner(entry: ArchiveEntry): void;
   onPreview(entry: ArchiveEntry): void;
   /** 拖条目出窗口 → 解压到桌面级拖拽 */
   onDragOut(entry: ArchiveEntry): void;
@@ -310,8 +313,15 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
         const rest = e.path.slice(prefix.length);
         return !rest.slice(0, -1).includes('/'); // 除末尾斜杠外无更深一层 = 直接子级
       });
-      /* 仅从各级「祖先目录」合成(不含文件自身段),尾斜杠=目录约定 */
-      const own = new Set(kids.map((e) => e.path));
+      /* 仅从各级「祖先目录」合成(不含文件自身段),尾斜杠=目录约定。
+         own 必须同时收录目录条目的尾斜杠形式:7z/tar 的显式目录条目 path 不带尾斜杠
+         (靠 Folder/Attributes 判定),只收原样会让 own 有 'sub' 而 synth 查 'sub/' 落空,
+         同一个文件夹在列表里显示两行(实测 inner.7z 出现两个 sub) */
+      const own = new Set<string>();
+      for (const e of kids) {
+        own.add(e.path);
+        if (e.isDir) own.add(e.path.endsWith('/') ? e.path : `${e.path}/`);
+      }
       const synth = new Map<string, ArchiveEntry>();
       for (const e of kids) {
         const segs = e.path.slice(prefix.length).split('/').filter(Boolean);
@@ -429,8 +439,14 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
     row && !sel.has(row.path) ? [row.path] : (selEntries.length ? selEntries : []);
 
   /* 目录判定双保险:zip 目录条目常无 Folder 标志,以尾斜杠为准;前缀约定 = 带尾斜杠路径 */
-  const openRow = (r: ArchiveEntry) =>
-    (r.isDir || r.path.endsWith('/')) ? nav.onGoto(r.path.endsWith('/') ? r.path : `${r.path}/`) : actions.onOpenFile(r);
+  const openRow = (r: ArchiveEntry) => {
+    if (r.isDir || r.path.endsWith('/')) { nav.onGoto(r.path.endsWith('/') ? r.path : `${r.path}/`); return; }
+    /* 包中包:条目本身是归档 → 解到稳定缓存后在新标签打开(与 NanaZip/Bandizip 一致)。
+       加密条目不走这条路:内层口令与外层不同,交给外部打开与密码链路处理 */
+    const m = r.name.toLowerCase().match(/\.([a-z0-9]{1,6})$/);
+    if (m && isArchiveExt(m[1]) && !r.encrypted) { actions.onOpenInner(r); return; }
+    actions.onOpenFile(r);
+  };
 
   /* 详情预览:单选非目录文件时自动加载(搜索模式下条目带路径,预览同样可用) */
   const loadPreview = async (r: ArchiveEntry) => {

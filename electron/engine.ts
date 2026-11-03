@@ -466,6 +466,36 @@ export async function resolveTarget(
   return inner ?? archive;
 }
 
+/**
+ * 把归档内的「包中包」条目解出到稳定缓存路径,供双击进入浏览。
+ * 同一外层 + 同一条目命中同一目录,不重复解;缓存随 %TEMP%/TongZip 的 24h 回收一起清理。
+ */
+export async function materializeInner(archive: string, entry: string, password?: string): Promise<string> {
+  if (!sanitizeEntryPath(entry)) throw new EngineError(ERR.UNSAFE_PATH, '非法条目路径。');
+  const src = await resolveTarget(archive, password);
+  const key = createHash('sha1').update(`${src}|${entry}`).digest('hex').slice(0, 16);
+  const dir = path.join(os.tmpdir(), 'TongZip', 'nest', `inner-${key}`);
+  const hit = findInnerArchive(dir);
+  if (hit) return hit;
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { /* 交给引擎报错兜底 */ }
+  const args = ['x', '-y', '-spd', '-bso0', '-bsp0'];
+  if (password) args.push(`-p${password}`);
+  args.push(src, entry, `-o${dir}`);
+  try {
+    await probeArgs(args, await engineFor(src));
+  } catch (err) {
+    /* 解不出东西就清掉空目录,不留垃圾 */
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+    const e = err as { stdout?: string; message?: string };
+    const why = interpretFailure(2, (e.stdout ?? '') + (e.message ?? ''));
+    if (why.needsPassword) throw new EngineError(ERR.NEED_PASSWORD, '该内层压缩包已加密。');
+    throw new EngineError(ERR.LIST_FAILED, why.message);
+  }
+  const inner = findInnerArchive(dir);
+  if (!inner) throw new EngineError(ERR.LIST_FAILED, '未能读取内层压缩包。');
+  return inner;
+}
+
 /* ------------------------------------------------------------------ */
 /* 列目录(7z l -slt 块格式,解析稳定)                                 */
 /* ------------------------------------------------------------------ */

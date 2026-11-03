@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  detectEngine, listArchive, runCompress, runExtract, runTest, inferFormat,
+  detectEngine, listArchive, runCompress, runExtract, runTest, inferFormat, materializeInner,
   totalSize, previewEntry, pauseTask, cancelTask, extractConflicts,
   runDelete, configureTxnJournal, stageForModify, verifyArchiveArtifact, abortTxn,
   recoverStaleTransactions, checkFreeSpace,
@@ -540,6 +540,32 @@ function assert(cond: unknown, msg: string): asserts cond {
   const again: string[] = [];
   await listArchive(outGzN, undefined, (p) => again.push(p.phase));
   assert(!again.includes('unwrap'), `N8 二次打开命中内层缓存,不重复解压 (${again.join('>')})`);
+
+  /* ============ N9-N13 包中包:条目本身是归档时应能解出并浏览 ============ */
+  const outerZip = path.join(root, 'outer-inner.zip');
+  let odone = false; let oerr = '';
+  await runCompress(
+    { sources: [out7z], output: outerZip, format: 'zip', level: 1, dict: '16m', solid: 'auto', multiThread: false },
+    (ev) => { if (ev.status === 'done') odone = true; if (ev.status === 'error') oerr = ev.message ?? ''; },
+  );
+  for (let i = 0; i < 160 && !odone && !oerr; i++) await new Promise((r) => setTimeout(r, 50));
+  assert(odone, `N9a 外层 zip 装入内层 7z (${oerr})`);
+  const outerInfo = await listArchive(outerZip);
+  const innerEntry = outerInfo.entries.find((e) => e.path.endsWith('.7z'));
+  assert(!!innerEntry, `N9 外层列表含内层 7z 条目 (${outerInfo.entries.map((e) => e.path).join(',')})`);
+  if (innerEntry) {
+    const mat = await materializeInner(outerZip, innerEntry.path);
+    assert(fs.existsSync(mat) && /\.7z$/i.test(mat), `N10 包中包解出为可打开路径 (${path.basename(mat)})`);
+    const matInfo = await listArchive(mat);
+    assert(matInfo.entries.some((e) => e.path.endsWith('a.txt')),
+      `N11 解出的内层可正常列目录 (count=${matInfo.entries.length})`);
+    const t1 = Date.now();
+    const again2 = await materializeInner(outerZip, innerEntry.path);
+    assert(again2 === mat && Date.now() - t1 < 300, 'N12 二次进入命中缓存,不重复解');
+    let blocked = false;
+    try { await materializeInner(outerZip, '../evil.7z'); } catch (e) { blocked = /非法条目/.test((e as Error).message); }
+    assert(blocked, 'N13 包中包条目路径过 sanitize 拦截');
+  }
 
   /* ============ RC-14 挖出缺陷回归:reg delete /ve 必带 /f(静态护栏,不触注册表) ============ */
   // 根因:reg.exe 删"有子键+非空默认值"的键的 /ve 时无 /f 会弹交互确认,管道 stdio 下永久挂起,
