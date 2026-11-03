@@ -1,7 +1,7 @@
 /**
  * 左侧导航栏 — shadcn 风:品牌块 · 主导航(active 染 primary 圆角 pill)· 底部版本号
  * 折叠态:宽/内边距/右边框一并过渡归零(注意 border 宽度计入 computed width,必须显式归零)
- * 宽度可自由拖动(SB_MIN–SB_MAX,双击手柄回默认 SB_DEFAULT 156):
+ * 宽度可自由拖动(SB_MIN–SB_MAX,双击手柄回默认 SB_DEFAULT 220):
  *   拖动中本地 dragW 每帧跟手(实时变宽,越界走橡皮筋阻尼,不撞墙卡死),松手才 onResize 持久化
  * 拖到接近竖条(松手 <SB_MIN=76px)才收起为 36px 竖条(collapsed):可点按唤回,
  *   也可从竖条手柄继续拖——拖程中实时预览面板宽度,拖过 96px 即拉回完整侧栏;
@@ -25,8 +25,8 @@ const NAV: { v: View; label: string; icon: typeof IconHome }[] = [
   { v: 'settings', label: '设置', icon: IconSettings },
 ];
 
-/** 可拖宽度:默认/双击复位值、持久化下限(也即收起判定线:拖到贴近竖条才收起)、上限给足自由拖的空间 */
-export const SB_DEFAULT = 156;
+/** 可拖宽度:默认/双击复位值按设计规档取 220;持久化下限(也即收起判定线:拖到贴近竖条才收起)、上限给足自由拖的空间 */
+export const SB_DEFAULT = 220;
 export const SB_MIN = 76;
 export const SB_MAX = 480;
 /** 收起态竖条宽 */
@@ -83,7 +83,7 @@ export default function Sidebar({ view, onNav, runningCount, activeArchive, hidd
   return (
     <nav
       className={cn(
-        'relative flex shrink-0 flex-col gap-2.5 overflow-hidden bg-secondary',
+        'relative flex shrink-0 flex-col gap-2.5 overflow-hidden bg-[var(--bg-sidebar)]',
         'px-2 pt-2.5 pb-2',
         /* 拖动中关过渡让手柄实时跟手;收起/展开/双击复位走丝滑宽度过渡(crisp easeOutQuint) */
         !dragging && 'transition-[width,padding] duration-[220ms] ease-[cubic-bezier(.32,.72,0,1)]',
@@ -115,7 +115,7 @@ export default function Sidebar({ view, onNav, runningCount, activeArchive, hidd
         {NAV.map(({ v, label, icon: Ico }) => (
           <button key={v} onClick={() => onNav(v)}
             className={cn(
-              'flex h-8 items-center gap-2 rounded-lg px-2 text-left text-[13px]',
+              'flex h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[13.5px]',
               'text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-[var(--bg-active)]',
               view === v && 'relative bg-primary/[.12] font-semibold text-primary hover:bg-primary/[.12] active:bg-primary/20 before:absolute before:left-0 before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary',
             )}>
@@ -130,7 +130,7 @@ export default function Sidebar({ view, onNav, runningCount, activeArchive, hidd
         ))}
         {activeArchive && (
           <button className={cn(
-            'mt-1.5 flex h-8 items-center gap-2 rounded-lg border border-dashed border-border px-2 text-left text-xs',
+            'mt-1.5 flex h-9 items-center gap-2.5 rounded-[10px] border border-dashed border-border px-2.5 text-left text-[13px]',
             'text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-[var(--bg-active)]',
             view === 'browse' && 'relative border-transparent bg-primary/[.12] font-semibold text-primary hover:bg-primary/[.12] active:bg-primary/20 before:absolute before:left-0 before:top-1/2 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-full before:bg-primary',
           )} onClick={() => onNav('browse')} title={activeArchive}>

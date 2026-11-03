@@ -10,28 +10,28 @@
 :root {
   --radius: 0.5rem;
 
-  /* shadcn zinc · light */
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.141 0.005 285.825);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.141 0.005 285.825);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.141 0.005 285.825);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.552 0.016 285.938);
-  /* shadcn 的 accent 是悬停面;命名加 -ui 后缀避开 app.css 后载的品牌蓝 --accent。
+  /* 中性色 · light(与设计规档同一套值,消除与 app.css 的双层色差) */
+  --background: #ffffff;
+  --foreground: #20202b;
+  --card: #ffffff;
+  --card-foreground: #20202b;
+  --popover: #ffffff;
+  --popover-foreground: #20202b;
+  --secondary: #f8f8fc;
+  --secondary-foreground: #55536b;
+  --muted: #f3f2fa;
+  --muted-foreground: #77778d;
+  /* shadcn 的 accent 是悬停面;命名加 -ui 后缀避开 app.css 后载的品牌色 --accent。
      底色带 8% 品牌色——纯灰显素,满蓝显重,淡染刚好(六色预设自动跟随) */
   --accent-ui: color-mix(in srgb, var(--primary) 8%, #fff);
-  --accent-ui-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.923 0.003 264.54);
-  --input: oklch(0.923 0.003 264.54);
+  --accent-ui-foreground: #20202b;
+  --destructive: #e05260;
+  --destructive-foreground: #ffffff;
+  --border: #e8e7f1;
+  --input: #e8e7f1;
 
-  /* 品牌 accent(与设置页六色预设一致;violet=基准竹影紫,蓝降为普通预设) */
-  --primary: #5a36de;
+  /* 品牌主色 #6B69D6(与设置页六色预设一致;violet=基准) */
+  --primary: #6b69d6;
   --primary-foreground: #ffffff;
   --ring: color-mix(in srgb, var(--primary) 45%, transparent);
 
@@ -73,7 +73,7 @@
   --input: oklch(1 0 0 / 15%);
 
   /* 深色下 accent 提亮(旧版深色统一成蓝色,迁移后各 accent 保持本色) */
-  --primary: #7c5cf0;
+  --primary: #9492e8;
   --ring: color-mix(in srgb, var(--primary) 55%, transparent);
 
   &[data-accent='blue']   { --primary: color-mix(in srgb, #2b6ef4 85%, #fff); }

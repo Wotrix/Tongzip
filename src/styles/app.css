@@ -1,19 +1,21 @@
 /* =====================================================================
    TongZip Design System — "现代文件工具"
-   Light First · 白底紫调灰 · 深灰文字 · 竹影紫 Accent(可切换) · 空气感 · 精确
+   Light First · 白底中性灰 · 品牌色 #6B69D6(可切换) · 克制装饰 · 精确
    ===================================================================== */
 
 :root {
-  /* 表面 */
+  /* 表面(设计规档 V1:页面底 #F8F8FC / 内容 #FFFFFF / 侧栏 #F5F4FB) */
   --bg: #ffffff;            /* 主内容底 */
-  --bg-chrome: #f7f6fb;     /* 标题栏/工具条/状态条等界面外围(紫调灰) */
-  --bg-hover: #f2f0f9;      /* 行 hover */
+  --bg-page: #f8f8fc;       /* 页面底:内容面板之外的缝隙与外围 */
+  --bg-sidebar: #f5f4fb;    /* 左侧导航底 */
+  --bg-chrome: #f8f8fc;     /* 标题栏/工具条/状态条等界面外围 */
+  --bg-hover: #f3f2fa;      /* 行 hover */
   --bg-active: color-mix(in srgb, var(--accent) 15%, #fff); /* 按下:比 hover(8%) 明显深一档,公式化跟随六色预设 */
   --panel: #ffffff;
   --floating: #ffffff;
 
-  /* 品牌紫 #5A36DE — 改 --accent 一处,其余派生色自动跟随 */
-  --accent: #5a36de;
+  /* 品牌主色 #6B69D6 — 改 --accent 一处,其余派生色自动跟随 */
+  --accent: #6b69d6;
   --accent-hover: color-mix(in srgb, var(--accent) 90%, #fff); /* 悬停:提亮而非混黑(混黑发闷显脏),与深色主题同语言 */
   --accent-soft: color-mix(in srgb, var(--accent) 12%, #fff);
   --accent-ink: #ffffff;
@@ -21,27 +23,28 @@
   --ring: color-mix(in srgb, var(--accent) 28%, transparent);
 
   /* 分隔与描边 */
-  --line: #e6e3ef;
-  --line-strong: #d9d4e7;
-  --scroll: #d6d6dc;        /* 滚动条滑块:浅灰,不抢内容 */
-  --scroll-hover: #bdbdc8;
+  --line: #e8e7f1;
+  --line-strong: #dbd9e8;
+  --scroll: #d8d7e2;        /* 滚动条滑块:浅灰,不抢内容 */
+  --scroll-hover: #c3c1d1;
 
-  /* 文字(紫调灰,与品牌色同相) */
-  --ink: #23212e;
-  --ink-2: #57536b;
-  --ink-3: #8d88a0;
-  --ink-disabled: #b9b4c7;
+  /* 文字 */
+  --ink: #20202b;
+  --ink-2: #55536b;
+  --ink-3: #77778d;
+  --ink-disabled: #b9b7c6;
 
-  /* 语义 */
-  --danger: #cf4a3d;
-  --danger-soft: #fbeeec;
+  /* 语义(成功/错误不再与品牌色同位,独立给出) */
+  --danger: #e05260;
+  --danger-soft: #fdedf0;
   --warn: #b07818;
   --warn-soft: #faf3e3;
-  --ok: var(--accent);
+  --ok: #24a879;
+  --ok-soft: #eaf6f0;
 
   /* 文件类型色(一类一色,与 FileGlyph 分流同名) */
   --fx-folder: #f6b545;
-  --fx-archive: #5a36de;
+  --fx-archive: #6b69d6;
   --fx-code: #14a8b0;
   --fx-image: #e06fb0;
   --fx-doc: #6f6bd8;
@@ -57,13 +60,16 @@
   --fx-exe: #12a594;
   --fx-disc: #3f8ae0;
 
-  /* 几何 */
-  --r-ctl: 6px;             /* 控件圆角:适中,不过度圆润 */
-  --r-panel: 10px;
-  --shadow-float: 0 6px 24px rgba(20, 26, 32, .10), 0 1px 4px rgba(20, 26, 32, .06);
-  --shadow-sheet: 0 16px 48px rgba(20, 26, 32, .16), 0 2px 8px rgba(20, 26, 32, .08);
-  /* 对话框浮层:柔和品牌色淡染阴影(竹影紫相),悬浮感强于 sheet;末尾 0.5px 描边靠 accent 混色勾出精致轮廓 */
-  --shadow-modal: 0 24px 70px -12px rgba(60, 40, 140, .28), 0 8px 24px -6px rgba(60, 40, 140, .16), 0 0 0 .5px color-mix(in srgb, var(--accent) 14%, transparent);
+  /* 几何(设计规档:卡片 12px / 按钮与输入框 8px) */
+  --r-ctl: 8px;             /* 控件圆角:按钮/输入框/下拉 */
+  --r-card: 12px;           /* 卡片与内容面板 */
+  --r-panel: 12px;
+  /* 阴影:克制、低面积,只用来区分层级而不是炫染 */
+  --shadow-float: 0 1px 2px rgba(32, 32, 43, .05), 0 8px 20px -10px rgba(32, 32, 43, .12);
+  --shadow-card: 0 1px 2px rgba(32, 32, 43, .04), 0 6px 18px -12px rgba(32, 32, 43, .10);
+  --shadow-sheet: 0 16px 44px rgba(32, 32, 43, .14), 0 2px 8px rgba(32, 32, 43, .06);
+  /* 对话框浮层:柔和品牌色淡染阴影;末尾 0.5px 描边靠 accent 混色勾出精致轮廓 */
+  --shadow-modal: 0 22px 64px -14px rgba(70, 68, 150, .26), 0 8px 22px -8px rgba(70, 68, 150, .14), 0 0 0 .5px color-mix(in srgb, var(--accent) 14%, transparent);
 
   /* 右键菜单/浮层毛玻璃表面(Win11 原生观感) */
   --mica-bg: rgba(246, 247, 249, .82);
@@ -84,6 +90,8 @@
 
 [data-theme='dark'] {
   --bg: #1c1b22;
+  --bg-page: #17171d;
+  --bg-sidebar: #1a1a21;
   --bg-chrome: #23222b;
   --bg-hover: #2c2a35;
   --bg-active: color-mix(in srgb, var(--accent) 26%, #1c1b22);
@@ -97,18 +105,20 @@
   --ink-2: #aea9bd;
   --ink-3: #7e7a8d;
   --ink-disabled: #5c5869;
-  --accent: #7c5cf0;
+  --accent: #9492e8;
   --accent-hover: color-mix(in srgb, var(--accent) 80%, #fff);
   --accent-soft: color-mix(in srgb, var(--accent) 20%, #1c1b22);
-  --accent-ink: #ffffff;
+  --accent-ink: #17171d;
   --bg-select: color-mix(in srgb, var(--accent) 24%, #1c1b22);
   --ring: color-mix(in srgb, var(--accent) 40%, transparent);
-  --danger: #e07b6f;
-  --danger-soft: #3a2622;
+  --danger: #ef6f7d;
+  --danger-soft: #3a2429;
   --warn: #d0a04f;
   --warn-soft: #332b1c;
+  --ok: #3cc795;
+  --ok-soft: #1e3329;
   --fx-folder: #e8a83e;
-  --fx-archive: #7c5cf0;
+  --fx-archive: #9492e8;
   --fx-code: #3ec2c9;
   --fx-image: #d97fb4;
   --fx-doc: #9d97ec;
@@ -187,7 +197,7 @@ button { cursor: pointer; }
   margin: 0;
   background: var(--panel);
   border: none;
-  border-radius: 14px;
+  border-radius: 12px;
   overflow: hidden;
 }
 
@@ -530,7 +540,7 @@ select.input { appearance: none; background: var(--bg) url("data:image/svg+xml;u
 }
 .opening-spin {
   width: 18px; height: 18px; border-radius: 50%; flex: none;
-  border: 2px solid rgba(90, 54, 222, .22); border-top-color: #5A36DE;
+  border: 2px solid color-mix(in srgb, var(--accent) 22%, #fff); border-top-color: var(--accent);
   animation: spin .8s linear infinite;
 }
 .opening-label { font-size: 13px; font-weight: 600; color: var(--ink); }
@@ -544,7 +554,7 @@ select.input { appearance: none; background: var(--bg) url("data:image/svg+xml;u
 }
 .opening-indet {
   position: absolute; left: 0; top: 0; bottom: 0; width: 26%; border-radius: 999px;
-  background: linear-gradient(90deg, #5A36DE, #8163F0);
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 72%, #fff));
   animation: tw-indet 1.25s cubic-bezier(.4, 0, .6, 1) infinite;
 }
 

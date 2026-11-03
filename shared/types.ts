@@ -476,7 +476,7 @@ export interface Settings {
   showRecentOpen: boolean;
   /** 首页是否显示「最近任务」板块 */
   showRecentTasks: boolean;
-  /** 左侧导航栏宽度(px),可拖 156–260,默认 156(取下限) */
+  /** 左侧导航栏宽度(px),可拖 76–480(低于 76 收起为竖条),默认 220(设计规档) */
   sidebarWidth: number;
   /** 侧边栏被拖到最小后收起(留竖条恢复入口);与冷启动自动隐藏(sbHidden)是两回事 */
   sidebarCollapsed: boolean;

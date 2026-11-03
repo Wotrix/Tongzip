@@ -105,7 +105,7 @@ function Shell() {
      拖到贴近竖条才收起为竖条(sbCollapsed,持久化),与专注隐藏(sbHidden)独立 */
   const [sbHidden, setSbHidden] = useState(false);
   const [sbCollapsed, setSbCollapsed] = useState(false);
-  const [sbW, setSbW] = useState(156);
+  const [sbW, setSbW] = useState(SB_DEFAULT);
   const sbTouched = useRef(false);
   /** 首帧门:settings + 冷启动载荷就绪前不渲染侧栏,避免「先显示再收起」的隐藏动画 */
   const [bootReady, setBootReady] = useState(false);

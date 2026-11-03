@@ -68,7 +68,7 @@ const DEFAULTS: Settings = {
   defaultLevel: 5,
   showRecentOpen: true,
   showRecentTasks: true,
-  sidebarWidth: 156,
+  sidebarWidth: 220,
   sidebarCollapsed: false,
   treeWidth: 160,
   browseDetails: true,
