@@ -217,7 +217,7 @@ export function HistoryRow({ h, onOpen }: { h: DoneJob; onOpen?: (path: string) 
     )} onClick={openIt} {...bind}
       title={interrupted && h.txnRolledBack ? '上次运行中断;该归档已由事务 journal 回滚到任务前状态' : undefined}>
       {menu}
-      <Icon className={h.status === 'done' ? 'text-primary' : failed ? 'text-destructive' : undefined} />
+      <Icon className={h.status === 'done' ? 'text-[color:var(--ok)]' : failed ? 'text-destructive' : undefined} />
       <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
         {interrupted ? '上次运行中断' : retryable ? `可重试 · ${meta.done}` : h.label ? `${meta.done} · ${h.label}` : meta.done}
       </span>

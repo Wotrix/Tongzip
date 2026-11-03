@@ -52,15 +52,15 @@ export default function RecentFiles({ recents, onOpen, onRemoveRecent }: {
         <div className="flex flex-col gap-0.5">
           {recents.map((p) => (
             <div key={p} className={cn(
-              'group grid h-[42px] cursor-pointer grid-cols-[30px_minmax(0,1fr)_90px_34px] items-center gap-2.5',
-              'rounded-lg px-2.5 transition-colors hover:bg-accent active:bg-[var(--bg-active)]',
+              'group grid h-12 cursor-pointer grid-cols-[30px_minmax(0,1fr)_96px_34px] items-center gap-2.5',
+              'rounded-[10px] px-2.5 transition-colors hover:bg-accent active:bg-[var(--bg-active)]',
               !alive.has(p) && 'cursor-default opacity-50',
             )} title={p}
               onClick={() => alive.has(p) && onOpen(p)}
               onContextMenu={(e) => { e.preventDefault(); setRowMenu({ x: e.clientX, y: e.clientY, path: p }); }}>
-              <FileGlyph name={basename(p)} isDir={false} size={22} />
+              <FileGlyph name={basename(p)} isDir={false} size={24} tag />
               <span className="flex min-w-0 flex-col">
-                <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-medium">{basename(p)}</span>
+                <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13.5px] font-medium text-foreground">{basename(p)}</span>
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[11.5px] text-muted-foreground">{parentDir(p)}</span>
               </span>
               <span className="overflow-hidden text-ellipsis whitespace-nowrap text-xs text-muted-foreground tabular-nums">{alive.has(p) ? fmtBytes(sizes.get(p) ?? 0) : '文件已移除'}</span>

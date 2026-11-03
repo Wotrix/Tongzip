@@ -212,7 +212,7 @@ function DoneTaskRow({ h, onOpen }: { h: DoneJob; onOpen: (p: string) => void })
     )} {...bind}>
       {menu}
       {h.status === 'done'
-        ? <IconCheckCircle className="text-primary" />
+        ? <IconCheckCircle className="text-[color:var(--ok)]" />
         : h.status === 'interrupted' || h.status === 'retryable'
           ? <IconClock />
           : <IconWarn className="text-destructive" />}

@@ -3,7 +3,7 @@ import type { ExtractConflict, ExtractJob } from '@shared/types';
 import { ERR } from '@shared/types';
 import { Modal, useToast, useModalCloseBridge, ModalCloseBinder } from './ui';
 import { IconExtract } from './icons';
-import { basename, parentDir } from '../lib/format';
+import { basename, parentDir, fmtBytes } from '../lib/format';
 import type { AppApi } from '../App';
 
 /** 解压到指定目录对话框 */
@@ -27,6 +27,12 @@ export default function ExtractDialog({ archive, entries, api, totalBytes, onClo
   const [editing, setEditing] = useState<string | null>(null);
   const [editVal, setEditVal] = useState('');
   const escRef = useRef(false);
+
+  /* 位置预设的判定基准:拿 dest 当前值反推高亮哪一项,避免另存一份状态与输入框不同步 */
+  const pkgDir = parentDir(archive).replace(/\//g, '\\');
+  const stem = basename(archive).replace(/(\.tar)?\.[^.]+$/i, '');
+  const sameFolder = `${pkgDir}\\${stem}`;
+  const destMode: 'same' | 'here' | 'custom' = dest === sameFolder ? 'same' : dest === pkgDir ? 'here' : 'custom';
 
   /* 目录条目(尾部斜杠)无扩展名概念;文件只输主名时自动保留原扩展名 */
   const extOf = (entry: string) => {
@@ -89,7 +95,28 @@ export default function ExtractDialog({ archive, entries, api, totalBytes, onClo
     <Modal title="解压到…" icon={<IconExtract />} onClose={onClose} width={480}>
       <ModalCloseBinder bind={bindClose} />
       <div className="stack">
-        <div className="note" title={archive}>{basename(archive)}</div>
+        {/* 源摘要:解哪个包、多大、解几项,不用读输入框也能确认没解错东西 */}
+        <div className="cz-summary" title={archive}>
+          <b>{basename(archive)}</b>
+          {totalBytes != null && <> · 约 {fmtBytes(totalBytes)}</>}
+          {entries.length > 0 ? <> · 已选 <b>{entries.length}</b> 项</> : ' · 全部条目'}
+        </div>
+        {/* 位置快捷预设:三种落点一次点定,不用手动改路径;自定义走系统选择器 */}
+        <div className="field">
+          <label>解压位置</label>
+          <div className="seg">
+            {([['same', '同名文件夹'], ['here', '压缩包所在文件夹'], ['custom', '浏览选择…']] as const).map(([v, label]) => (
+              <button key={v} type="button" className={destMode === v ? 'on' : ''} onClick={() => {
+                if (v === 'same') setDest(sameFolder);
+                else if (v === 'here') setDest(pkgDir);
+                else void (async () => {
+                  const r = await window.tz.pickFolder();
+                  if (r.ok && r.data) setDest(entries.length === 1 ? r.data : `${r.data}\\${stem}`);
+                })();
+              }}>{label}</button>
+            ))}
+          </div>
+        </div>
         <div className="field">
           <label>目标文件夹</label>
           <div style={{ display: 'flex', gap: 8 }}>
