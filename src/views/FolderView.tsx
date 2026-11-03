@@ -165,6 +165,8 @@ export default function FolderView({ dir, standalone = false, query: qProp, onQu
       ) + pad),
       type: fit('type', rows.map(typeOf), '类型'),
       size: fit('size', rows.filter((r) => !r.isDir).map((r) => fmtBytes(r.size)), '大小'),
+      /* 磁盘目录没有「压缩后」概念:恒 0 宽,只为与压缩包视图共用同一网格模板占位 */
+      packed: 0,
       time: fit('time', rows.map((r) => r.mtime), '修改时间'),
     };
   }, [rows]);
@@ -322,8 +324,8 @@ export default function FolderView({ dir, standalone = false, query: qProp, onQu
     { label: '新建压缩包…', icon: <IconAdd />, onClick: () => onCompress?.([]) },
     { label: '在新窗口浏览当前目录', icon: <IconFolder />, onClick: () => void window.tz.browseWindowOpen(cwd) },
     { sep: true, label: '' },
-    /* 列显示/隐藏开关:拖到最小收起的列从这里恢复 */
-    ...HIDEABLE_COLS.map((c) => ({ label: hidden.has(c.key) ? `显示${c.label}列` : `隐藏${c.label}列`, onClick: () => toggleCol(c.key) })),
+    /* 列显示/隐藏开关:拖到最小收起的列从这里恢复(磁盘视图无「压缩后」列,不列出) */
+    ...HIDEABLE_COLS.filter((c) => c.key !== 'packed').map((c) => ({ label: hidden.has(c.key) ? `显示${c.label}列` : `隐藏${c.label}列`, onClick: () => toggleCol(c.key) })),
     { sep: true, label: '' },
     { label: '在资源管理器中打开', icon: <IconReveal />, onClick: () => void window.tz.openPath(cwd) },
   ];
@@ -397,7 +399,7 @@ export default function FolderView({ dir, standalone = false, query: qProp, onQu
       <div className="flex min-h-0 flex-1">
         <div
           className={cn('entry-list min-h-0 flex-1 overflow-auto pb-5', colDrag && 'select-none')}
-          style={{ '--col-name': `${colW('name')}px`, '--col-type': isHiddenCol(hidden, 'type') ? '0px' : `${colW('type')}px`, '--col-size': isHiddenCol(hidden, 'size') ? '0px' : `${colW('size')}px`, '--col-time': isHiddenCol(hidden, 'time') ? '0px' : `${colW('time')}px` } as React.CSSProperties}
+          style={{ '--col-name': `${colW('name')}px`, '--col-type': isHiddenCol(hidden, 'type') ? '0px' : `${colW('type')}px`, '--col-size': isHiddenCol(hidden, 'size') ? '0px' : `${colW('size')}px`, /* 磁盘目录没有「压缩后」概念:给 0 宽占位,与压缩包视图共用同一网格模板 */ '--col-packed': '0px', '--col-time': isHiddenCol(hidden, 'time') ? '0px' : `${colW('time')}px` } as React.CSSProperties}
           onContextMenu={(e) => onContextMenu(e, null)}
         >
           <div className={cn(LIST_GRID, 'list-head sticky top-0 z-[1] h-8 border-b border-border bg-background text-xs text-muted-foreground')}>
@@ -407,6 +409,7 @@ export default function FolderView({ dir, standalone = false, query: qProp, onQu
             {sortHead('name', '名称')}
             {isHiddenCol(hidden, 'type') ? <span aria-hidden /> : sortHead('type', '类型')}
             {isHiddenCol(hidden, 'size') ? <span aria-hidden /> : sortHead('size', '大小')}
+            <span aria-hidden />
             {isHiddenCol(hidden, 'time') ? <span aria-hidden /> : sortHead('time', '修改时间')}
             <span aria-hidden />
           </div>
@@ -438,6 +441,7 @@ export default function FolderView({ dir, standalone = false, query: qProp, onQu
               </div>
               {isHiddenCol(hidden, 'type') ? <span aria-hidden /> : <div className="type truncate px-1.5 text-[12.5px] tabular-nums text-muted-foreground">{typeOf(r)}</div>}
               {isHiddenCol(hidden, 'size') ? <span aria-hidden /> : <div className="size truncate px-1.5 text-[12.5px] tabular-nums text-secondary-foreground">{r.isDir ? '' : fmtBytes(r.size)}</div>}
+              <span aria-hidden />
               {isHiddenCol(hidden, 'time') ? <span aria-hidden /> : <div className="time truncate px-1.5 text-[12.5px] tabular-nums text-secondary-foreground">{r.mtime}</div>}
               <span aria-hidden />
             </div>

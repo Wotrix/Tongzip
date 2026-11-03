@@ -486,8 +486,10 @@ export interface Settings {
   browseDetails: boolean;
   /** 目录树是否收起为 36px 竖条:用户切换跨会话记忆,默认完整展示 */
   browseTreeRail: boolean;
+  /** 浏览工具栏按钮是否带文字标注:false=纯图标(默认,悬停出提示),true=图标+文字 */
+  toolbarLabels: boolean;
   /** 浏览文件列表可拖列宽(px):缺省=该列按当前目录内容自适应收紧(尽量小且完整),拖过才定宽;双击回自适应 */
-  listColumnWidths: { type?: number; size?: number; time?: number; name?: number };
+  listColumnWidths: { type?: number; size?: number; packed?: number; time?: number; name?: number };
   /** 被拖到 0 而隐藏的列(名称列不可隐藏);表头右键菜单可恢复 */
   hiddenColumns: string[];
   /** 解压资源防护上限覆盖(阶段 3.2):缺省=DEFAULT_GUARD 安全默认值;放开上限属明确风险操作 */

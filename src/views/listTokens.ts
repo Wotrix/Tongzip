@@ -26,17 +26,18 @@ export const TB_CLS = cn(
 /** 描边按钮(旧 .tbtn.bordered):暗色下沿用页面底,不吃 shadcn 的 input/30 灰底 */
 export const TB_OUTLINE_CLS = cn(TB_CLS, 'border-border bg-background dark:bg-background dark:hover:bg-accent');
 
-/** 列宽兜底(测量不可用时) */
-export const COL_DEFAULTS = { type: 72, size: 72, time: 130 } as const;
+/** 列宽兜底(测量不可用时);packed=压缩后大小,仅压缩包视图有真值,磁盘目录给 0 宽 */
+export const COL_DEFAULTS = { type: 72, size: 72, packed: 84, time: 130 } as const;
 export type ColKey = keyof typeof COL_DEFAULTS;
 export type AnyColKey = ColKey | 'name';
 /** 每列拖动范围 [下限, 上限];时间列下限要容得下完整时间戳 */
-export const COL_LIMITS: Record<ColKey, [number, number]> = { type: [72, 320], size: [72, 320], time: [110, 320] };
+export const COL_LIMITS: Record<ColKey, [number, number]> = { type: [72, 320], size: [72, 320], packed: [72, 320], time: [110, 320] };
 export const NAME_RANGE: [number, number] = [120, 600];
 /** 可隐藏的辅助列(名称列恒显,是定位锚点不可收起);拖到下限即收起,表头「更多」菜单恢复 */
 export const HIDEABLE_COLS: { key: ColKey; label: string }[] = [
   { key: 'type', label: '类型' },
   { key: 'size', label: '大小' },
+  { key: 'packed', label: '压缩后' },
   { key: 'time', label: '修改时间' },
 ];
 export const isHiddenCol = (hidden: Set<ColKey>, k: AnyColKey) => k !== 'name' && hidden.has(k);
@@ -53,8 +54,8 @@ export const HEAD_FONT = '600 12px "Segoe UI Variable Text", "Segoe UI", "Micros
 /** 表头/行共用网格模板:名称列默认宽由 JS 按最长文件名收紧(容得下即止),
  * 尾部弹性填充列吸收剩余空间——行高亮仍横贯整行,名称列不再吃满宽 */
 export const LIST_GRID = cn(
-  'grid grid-cols-[30px_var(--col-name,200px)_var(--col-type)_var(--col-size)_var(--col-time)_minmax(24px,1fr)] items-center pl-3 pr-4',
-  'min-w-[calc(30px_+_var(--col-name,120px)_+_var(--col-type)_+_var(--col-size)_+_var(--col-time)_+_52px)]',
+  'grid grid-cols-[30px_var(--col-name,200px)_var(--col-type)_var(--col-size)_var(--col-packed)_var(--col-time)_minmax(24px,1fr)] items-center pl-3 pr-4',
+  'min-w-[calc(30px_+_var(--col-name,120px)_+_var(--col-type)_+_var(--col-size)_+_var(--col-packed)_+_var(--col-time)_+_52px)]',
 );
 
 /** 自绘对勾的原生复选框 */

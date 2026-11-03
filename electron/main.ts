@@ -72,6 +72,7 @@ const DEFAULTS: Settings = {
   sidebarCollapsed: false,
   treeWidth: 160,
   browseDetails: true,
+  toolbarLabels: false,
   browseTreeRail: false,
   listColumnWidths: {},
   hiddenColumns: [],

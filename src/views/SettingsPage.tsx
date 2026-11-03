@@ -526,6 +526,13 @@ export default function SettingsPage({ jump }: { jump?: { cat: string; n: number
                       } />
                   </div>
                 </section>
+                <section className={SEC_CARD}>
+                  <header className={SEC_HEAD}>浏览界面</header>
+                  <div className={SEC_ROWS}>
+                    <Row icon={<IconSettings />} title="工具栏显示文字标注" sub="关闭时仅显示图标,悬停出提示。"
+                      right={<Switch checked={s.toolbarLabels} onCheckedChange={() => patch({ toolbarLabels: !s.toolbarLabels })} />} />
+                  </div>
+                </section>
               </>
             )}
 

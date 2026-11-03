@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ArchiveEntry, ArchiveInfo, EntryPreview } from '@shared/types';
 import {
   IconAdd, IconArchive, IconBack, IconChevronDown, IconForward, IconChevronRight, IconCopy,
-  IconDelete, IconExtract, IconFolder, IconInfo, IconMore, IconOpen, IconRename, IconSearch,
+  IconDelete, IconExtract, IconFolder, IconInfo, IconMore, IconOpen, IconRename, IconSearch, IconRefresh,
   IconClose, IconReveal, IconTest, IconPanel, IconTree, IconSidebar,
 } from '../components/icons';
 import FileGlyph, { EntryGlyph } from '../components/FileGlyph';
@@ -54,11 +54,13 @@ export interface BrowserActions {
   onCompressAgain(): void;
   /** 重命名磁盘上的压缩包文件 */
   onRenameArchive(): void;
+  /** 重新载入当前包列表(工具栏刷新钮/F5) */
+  onReload(): void;
   /** 显示/隐藏左侧导航栏 */
   onToggleSidebar(): void;
 }
 
-type SortKey = 'name' | 'type' | 'size' | 'time';
+type SortKey = 'name' | 'type' | 'size' | 'packed' | 'time';
 
 /* 目录树可拖宽度:默认/双击复位 160(取下限档),自由拖到 TREE_MAX(旧 400 太局促);
    松手低于 TREE_COLLAPSE 即收起为竖条;从竖条往回拖过 TREE_PULL_BACK 实时预览完整面板 */
@@ -106,6 +108,8 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
   const [colDrag, setColDrag] = useState<AnyColKey | null>(null);
   /* 被拖到下限而隐藏的辅助列(名称列恒显);表头「更多」菜单可恢复 */
   const [hidden, setHidden] = useState<Set<ColKey>>(new Set());
+  /* 工具栏按钮文字标注:默认纯图标(设置页可开文字),tooltip 始终保留 */
+  const [tbLabels, setTbLabels] = useState(false);
   /* 目录树面板宽度:可拖 160–400,默认/双击回 160(尽量小),持久化 treeWidth */
   const [treeW, setTreeW] = useState(160);
   const [treeDrag, setTreeDrag] = useState(false);
@@ -115,6 +119,7 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
       if (typeof s.treeWidth === 'number') setTreeW(Math.min(TREE_MAX, Math.max(TREE_COLLAPSE, Math.round(s.treeWidth)) || TREE_DEFAULT));
       /* 面板形态跨会话记忆:详情面板开关、目录树是否收起为竖条(旧设置无此两键时保持默认 开/完整) */
       if (typeof s.browseDetails === 'boolean') setShowDetails(s.browseDetails);
+      if (typeof s.toolbarLabels === 'boolean') setTbLabels(s.toolbarLabels);
       /* shell 打开的标签强制竖条起步,覆盖持久读回;用户之后手动展开走 setTreeRail 写设置,不受影响 */
       if (s.browseTreeRail || shellOpened) setTreeMode('rail');
       await loadColWidths(setCols);
@@ -329,6 +334,8 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
       if (sortKey === 'name') r = a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true });
       else if (sortKey === 'type') r = typeOf(a).localeCompare(typeOf(b)) || a.name.localeCompare(b.name, 'zh-Hans-CN');
       else if (sortKey === 'size') r = a.size - b.size;
+      /* 未压缩条目(存储级/目录)packed=0,跟原大小排,不致整块堆到队头 */
+      else if (sortKey === 'packed') r = (a.packed || a.size) - (b.packed || b.size);
       else r = a.mtime.localeCompare(b.mtime);
       return asc ? r : -r;
     };
@@ -352,6 +359,7 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
       ) + pad),
       type: fit('type', rows.map((r) => typeLabel(r)), '类型'),
       size: fit('size', rows.filter((r) => !r.isDir).map((r) => fmtBytes(r.size)), '大小'),
+      packed: fit('packed', rows.filter((r) => !r.isDir).map((r) => fmtBytes(r.packed || r.size)), '压缩后'),
       time: fit('time', rows.map((r) => r.mtime), '修改时间'),
     };
   }, [rows]);
@@ -384,6 +392,9 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
       if (e.altKey && e.key === 'ArrowLeft') nav.onBack();
       if (e.altKey && e.key === 'ArrowRight') nav.onForward();
       if (e.altKey && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleDetails(); }
+      /* F5 刷新、F2 重命名压缩包:tooltip 既然写了就得真能用(此前只有菜单项,键盘无绑定) */
+      if (e.key === 'F5') { e.preventDefault(); actions.onReload(); }
+      if (e.key === 'F2' && !e.ctrlKey && !e.altKey) { e.preventDefault(); actions.onRenameArchive(); }
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
@@ -626,10 +637,11 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
         </div>
       </div>
 
-      {/* 动作行:解压到(主按钮+下拉) · 添加文件 · 新建压缩包 · 右侧删除/更多/详情面板开关 */}
-      <div className="flex flex-none items-center gap-2 border-b border-border bg-background px-4 py-2">
+      {/* 动作行:图标恒显,文字标注由设置 toolbarLabels 决定(纯图标时靠 tooltip 说明);
+          主操作「解压到」品牌色,重命名/刷新从 … 提到工具栏,与规范的操作集对齐 */}
+      <div className="flex flex-none items-center gap-1.5 border-b border-border bg-background px-4 py-2">
         <div className="inline-flex items-stretch">
-          <Button className={cn(TB_CLS, 'rounded-r-none font-semibold')} onClick={() => actions.onExtract(selEntries)} title="解压 (Ctrl+E)"><IconExtract /><span className="@max-[640px]:hidden">解压到</span></Button>
+          <Button className={cn(TB_CLS, 'rounded-r-none font-semibold', !tbLabels && 'px-2.5 has-[>svg]:px-2.5')} onClick={() => actions.onExtract(selEntries)} title="解压到 (Ctrl+E)"><IconExtract />{tbLabels && <span className="@max-[640px]:hidden">解压到</span>}</Button>
           <Button className={cn(TB_CLS, 'w-auto gap-0 rounded-l-none border-l border-primary-foreground/30 px-[7px] has-[>svg]:px-[7px] [&_svg]:size-[13px]!')}
             title="解压选项" aria-label="解压选项"
             onClick={(e) => {
@@ -637,16 +649,18 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
               setExtractMenu({ x: Math.max(8, r.left - 8), y: r.bottom + 4 });
             }}><IconChevronDown /></Button>
         </div>
-        <Button variant="outline" className={TB_OUTLINE_CLS} onClick={actions.onAdd} title="将文件添加进当前压缩包"><IconAdd /><span className="@max-[640px]:hidden">添加文件</span></Button>
-        <Button variant="outline" className={TB_OUTLINE_CLS} onClick={actions.onNew} title="新建压缩包 (Ctrl+N)"><IconArchive /><span className="@max-[640px]:hidden">新建压缩包</span></Button>
-        <Button variant="ghost" className={cn(TB_CLS, 'ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive')} onClick={() => actions.onDelete(selEntries)} disabled={!selEntries.length} title="删除选中条目 (Del)"><IconDelete /><span className="@max-[640px]:hidden">删除</span></Button>
-        <Button variant="ghost" className={TB_CLS} onClick={(e) => {
+        <TbBtn icon={<IconAdd />} label="添加文件" hint="将文件添加进当前压缩包" variant="outline" show={tbLabels} onClick={actions.onAdd} />
+        <TbBtn icon={<IconArchive />} label="新建压缩包" hint="新建压缩包 (Ctrl+N)" variant="outline" show={tbLabels} onClick={actions.onNew} />
+        <TbBtn icon={<IconRename />} label="重命名" hint="重命名压缩包 (F2)" show={tbLabels} onClick={actions.onRenameArchive} />
+        <TbBtn icon={<IconRefresh />} label="刷新" hint="重新载入列表 (F5)" show={tbLabels} onClick={actions.onReload} />
+        <TbBtn icon={<IconDelete />} label="删除" hint="删除选中条目 (Del)" danger disabled={!selEntries.length} show={tbLabels} className="ml-auto" onClick={() => actions.onDelete(selEntries)} />
+        <Button variant="ghost" className={cn(TB_CLS, !tbLabels && 'px-2.5 has-[>svg]:px-2.5')} onClick={(e) => {
           const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
           setMoreMenu({ x: r.right - 200, y: r.bottom + 4 });
-        }} title="更多操作"><IconMore /></Button>
+        }} title="更多操作" aria-label="更多操作"><IconMore /></Button>
         {/* 详细信息面板常驻开关:激活染品牌色,与 Alt+D/竖条钮/更多菜单同源 */}
-        <Button variant="ghost" className={cn(TB_CLS, showDetails && 'text-primary hover:text-primary')}
-          title={`${showDetails ? '隐藏' : '显示'}详细信息面板 (Alt+D)`} onClick={() => toggleDetails()}><IconPanel /></Button>
+        <Button variant="ghost" className={cn(TB_CLS, !tbLabels && 'px-2.5 has-[>svg]:px-2.5', showDetails && 'text-primary hover:text-primary')}
+          title={`${showDetails ? '隐藏' : '显示'}详细信息面板 (Alt+D)`} aria-label="详细信息面板" onClick={() => toggleDetails()}><IconPanel /></Button>
       </div>
 
       {/* 目录树 + 文件列表 + 详情面板 */}
@@ -711,7 +725,7 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
               list-head/entry-list/row/ck-box 类名保留作 CDP 探针对选择器钩子,不承载样式 */}
           <div
             className={cn('entry-list min-h-0 flex-1 overflow-auto pb-5', colDrag && 'select-none')}
-            style={{ '--col-name': `${colW('name')}px`, '--col-type': isHiddenCol(hidden, 'type') ? '0px' : `${colW('type')}px`, '--col-size': isHiddenCol(hidden, 'size') ? '0px' : `${colW('size')}px`, '--col-time': isHiddenCol(hidden, 'time') ? '0px' : `${colW('time')}px` } as React.CSSProperties}
+            style={{ '--col-name': `${colW('name')}px`, '--col-type': isHiddenCol(hidden, 'type') ? '0px' : `${colW('type')}px`, '--col-size': isHiddenCol(hidden, 'size') ? '0px' : `${colW('size')}px`, '--col-packed': isHiddenCol(hidden, 'packed') ? '0px' : `${colW('packed')}px`, '--col-time': isHiddenCol(hidden, 'time') ? '0px' : `${colW('time')}px` } as React.CSSProperties}
             onContextMenu={(e) => onContextMenu(e, null)}
           >
             <div className={cn(LIST_GRID, 'list-head sticky top-0 z-[1] h-8 border-b border-border bg-background text-xs text-muted-foreground')}>
@@ -721,6 +735,7 @@ export default function Browser({ info, archive, query, onSearch, actions, nav, 
               {sortHead('name', '名称')}
               {isHiddenCol(hidden, 'type') ? <span aria-hidden /> : sortHead('type', '类型')}
               {isHiddenCol(hidden, 'size') ? <span aria-hidden /> : sortHead('size', '大小')}
+              {isHiddenCol(hidden, 'packed') ? <span aria-hidden /> : sortHead('packed', '压缩后')}
               {isHiddenCol(hidden, 'time') ? <span aria-hidden /> : sortHead('time', '修改时间')}
               <span aria-hidden />
             </div>
@@ -916,6 +931,21 @@ function DpAct({ icon, label, danger, onClick }: {
   );
 }
 
+/** 工具栏按钮:图标恒显,label 由设置 toolbarLabels 决定是否带文字;hint 始终走 tooltip(纯图标时靠它说明) */
+function TbBtn({ icon, label, hint, onClick, show, variant = 'ghost', danger, disabled, className }: {
+  icon: React.ReactNode; label: string; hint: string; onClick(): void; show: boolean;
+  variant?: 'ghost' | 'outline'; danger?: boolean; disabled?: boolean; className?: string;
+}) {
+  return (
+    <Button variant={variant} disabled={disabled} title={hint} aria-label={label} onClick={onClick}
+      className={cn(variant === 'outline' ? TB_OUTLINE_CLS : TB_CLS,
+        !show && 'px-2.5 has-[>svg]:px-2.5',
+        danger && 'text-destructive hover:bg-destructive/10 hover:text-destructive', className)}>
+      {icon}{show && <span className="@max-[640px]:hidden">{label}</span>}
+    </Button>
+  );
+}
+
 function Row({ r, selected, hidden, onCheck, onMouseDown, onClick, onDouble, onContextMenu, onDragStart, onDragEnd }: {
   r: ArchiveEntry; selected: boolean; hidden: Set<ColKey>;
   onCheck(): void;
@@ -951,8 +981,11 @@ function Row({ r, selected, hidden, onCheck, onMouseDown, onClick, onDouble, onC
         <span className="truncate" title={r.path}>{r.name}</span>
       </div>
       {isHiddenCol(hidden, 'type') ? <span aria-hidden /> : <div className="type truncate px-1.5 text-[12.5px] tabular-nums text-muted-foreground">{typeLabel(r)}</div>}
-      {isHiddenCol(hidden, 'size') ? <span aria-hidden /> : <div className="size truncate px-1.5 text-[12.5px] tabular-nums text-secondary-foreground" title={r.packed ? `压缩后 ${fmtBytes(r.packed)}` : undefined}>
+      {isHiddenCol(hidden, 'size') ? <span aria-hidden /> : <div className="size truncate px-1.5 text-[12.5px] tabular-nums text-secondary-foreground">
         {r.isDir ? '' : fmtBytes(r.size)}
+      </div>}
+      {isHiddenCol(hidden, 'packed') ? <span aria-hidden /> : <div className="packed truncate px-1.5 text-[12.5px] tabular-nums text-muted-foreground">
+        {r.isDir ? '' : r.packed ? fmtBytes(r.packed) : '—'}
       </div>}
       {isHiddenCol(hidden, 'time') ? <span aria-hidden /> : <div className="time truncate px-1.5 text-[12.5px] tabular-nums text-secondary-foreground">{r.mtime}</div>}
       <span aria-hidden />

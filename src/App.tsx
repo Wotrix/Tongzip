@@ -833,6 +833,7 @@ function TabView({ tab, active, host, sbHidden, query, onQuery }: {
     onReveal: () => void window.tz.revealInExplorer(archive),
     onCompressAgain: () => host.openCompress({ sources: [archive] }),
     onRenameArchive: () => host.openRename(archive),
+    onReload: () => void reload(),
     onToggleSidebar: () => host.toggleSidebar(),
   };
 
