@@ -83,12 +83,13 @@ export default function Sidebar({ view, onNav, runningCount, activeArchive, hidd
   return (
     <nav
       className={cn(
-        'relative flex shrink-0 flex-col gap-2.5 overflow-hidden bg-[var(--bg-sidebar)]',
+        'relative flex shrink-0 flex-col gap-2.5 overflow-hidden bg-[var(--bg-sidebar)] border-r border-[var(--line)]',
         'px-2 pt-2.5 pb-2',
         /* 拖动中关过渡让手柄实时跟手;收起/展开/双击复位走丝滑宽度过渡(crisp easeOutQuint) */
         !dragging && 'transition-[width,padding] duration-[220ms] ease-[cubic-bezier(.32,.72,0,1)]',
         dragging && 'select-none',
-        hidden && 'px-0',
+        /* 完全隐藏时边框必须显式归零:border 宽度计入 computed width,否则 0 宽仍占 1px */
+        hidden && 'px-0 border-r-0',
       )}
       style={{ width: w }}
     >

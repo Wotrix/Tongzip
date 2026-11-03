@@ -196,7 +196,8 @@ button { cursor: pointer; }
   position: relative; /* 打开进度遮罩的定位基准 */
   margin: 0;
   background: var(--panel);
-  border: none;
+  /* 细边框勾出工作区边界:扁平双色在浅灰页底上分不出层级(用户要求全区域加边框) */
+  border: 1px solid var(--line);
   border-radius: 12px;
   overflow: hidden;
 }

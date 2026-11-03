@@ -17,7 +17,7 @@ export default function TopBar({ archiveLabel = null, openArchive }: { archiveLa
   const [tcOpen, setTcOpen] = useState(false);
 
   return (
-    <header className="app-drag relative flex h-[42px] shrink-0 items-center pl-2.5 bg-secondary">
+    <header className="app-drag relative flex h-[42px] shrink-0 items-center border-b border-[var(--line)] pl-2.5 bg-secondary">
       {/* 标题位:侧栏隐藏后品牌锚点消失,这里补上「文件名 - TongZip」(截屏形态,无菜单栏) */}
       <div className="flex min-w-0 flex-1 items-center">
         {archiveLabel && (
