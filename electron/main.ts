@@ -50,7 +50,7 @@ interface TaskPaths { archive?: string; output?: string; dest?: string }
 const taskPaths = new Map<string, TaskPaths>();
 let pendingPayload: LaunchPayload | null = null;
 /** 直启载荷:只执行任务并弹任务窗,主界面保持隐藏(需要用户决策时才显示) */
-const DIRECT_ARCHIVE_FLAGS = new Set(['--extract', '--smart-extract', '--extract-here', '--extract-to']);
+const DIRECT_ARCHIVE_FLAGS = new Set(['--extract', '--auto-extract', '--smart-extract', '--extract-here', '--extract-to']);
 /** 主窗是否已显示过:直启模式下任务窗关闭时据此决定是否退出进程,避免留下看不见的常驻进程 */
 let mainShown = false;
 
