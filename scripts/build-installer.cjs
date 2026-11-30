@@ -102,6 +102,27 @@ const yml = [
 fs.writeFileSync(path.join(RELEASE, 'latest.yml'), yml, 'utf8');
 console.log('latest.yml rewritten for shell package');
 
+/* 4b) CNB 更新通道指针:同一份校验信息,但文件 URL 用 CNB Release 的绝对地址。
+ * 仓库内 updates/latest.yml 是双源更新的稳定入口(无需预先知道 tag),
+ * 发布新版本时把它一起提交,CNB 源就能发现版本并从附件下载。 */
+const CNB_TAG = `v${VER}`;
+const CNB_ASSET = `${SETUP_NAME.replace(/ /g, '%20')}`;
+const CNB_ASSET_URL = `https://cnb.cool/NTZ-333/TongZip/-/releases/download/${CNB_TAG}/${CNB_ASSET}`;
+const cnbYml = [
+  `version: ${VER}`,
+  'files:',
+  `  - url: ${CNB_ASSET_URL}`,
+  `    sha512: ${b64}`,
+  `    size: ${size}`,
+  `path: ${CNB_ASSET_URL}`,
+  `sha512: ${b64}`,
+  `releaseDate: '${new Date().toISOString()}'`,
+  '',
+].join('\n');
+fs.mkdirSync(path.join(R, 'updates'), { recursive: true });
+fs.writeFileSync(path.join(R, 'updates', 'latest.yml'), cnbYml, 'utf8');
+console.log(`CNB channel pointer -> updates/latest.yml (${CNB_ASSET_URL})`);
+
 // 5) 外壳结构下差分包无意义,删掉避免 updater 误用
 const blockmap = path.join(RELEASE, `${SETUP_NAME}.blockmap`);
 if (fs.existsSync(blockmap)) { fs.rmSync(blockmap); console.log('removed blockmap (differential disabled)'); }
