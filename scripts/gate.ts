@@ -83,16 +83,16 @@ function selftest(): void {
 }
 
 function buildAndDist(): void {
-  /* 走统一构建脚本:vite build → NSIS 内层 → WinForms 品牌外壳 → 重写 latest.yml。
+  /* 走统一构建脚本:vite build → NSIS 内层 → Inno Setup 外壳 → 重写 latest.yml。
      门禁必须验「最终对外发布的那个 exe」,不能只验内层包(外壳才是用户双击的文件) */
   runChecked('build-installer', nodeBin, [path.join(R, 'scripts', 'build-installer.cjs')], 900_000);
 }
 
 function auditArtifacts(): void {
   const v = pkg.version;
-  /* 安装包与 portable 双产物 */
-  mustFile(path.join(RELEASE, `TongZip Setup ${v}.exe`), 1024 * 1024);
-  mustFile(path.join(RELEASE, `TongZip ${v}.exe`), 1024 * 1024);
+  /* 安装包与 portable 双产物:与 electron-builder / build-installer.cjs 的命名保持一致 */
+  mustFile(path.join(RELEASE, `TongZip-Setup-${v}.exe`), 1024 * 1024);
+  mustFile(path.join(RELEASE, `TongZip-${v}-portable.exe`), 1024 * 1024);
   const unpacked = path.join(RELEASE, 'win-unpacked');
   mustFile(path.join(unpacked, 'TongZip.exe'), 1024 * 1024);
   /* 引擎:随包文件与源文件逐字节同哈希(篡改/漏更即刻暴露)。
