@@ -96,7 +96,11 @@
       ],
       "icon": "build/icon.ico"
     },
+    "portable": {
+      "artifactName": "TongZip-${version}-portable.${ext}"
+    },
     "nsis": {
+      "artifactName": "TongZip-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": false,
       "createDesktopShortcut": false,
