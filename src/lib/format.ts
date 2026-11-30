@@ -16,6 +16,11 @@ export function fmtRatio(size: number, packed: number): string {
   return `${r.toFixed(0)}%`;
 }
 
+/** 列表时间只展示到秒:毫秒/微秒尾数对浏览没有价值,还会把时间列挤成省略号 */
+export function fmtMtime(s: string): string {
+  return s.replace(/(\d{1,2}:\d{2}:\d{2})\.\d+/, '$1');
+}
+
 /** 从绝对路径取文件名(兼容 / 与 \) */
 export function basename(p: string): string {
   const m = p.replace(/\\/g, '/').replace(/\/+$/, '');

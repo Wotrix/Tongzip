@@ -15,11 +15,14 @@ import type {
   ArchiveEntry,
   ArchiveFormat,
   ArchiveInfo,
+  CompatWarning,
   CompressJob,
   EngineInfo,
+  EntryEdit,
   EntryPreview,
   ExtractConflict,
   ExtractJob,
+  FileHashResult,
   GuardLimits,
   JobKind,
   OpenProgress,
@@ -1262,6 +1265,10 @@ function compressArgs(job: CompressJob, output: string): string[] {
   const fmt = job.format;
   const args = ['a', '-y', `-t${fmt}`, output];
   if (fmt === '7z' || fmt === 'zip') args.push(`-mx=${job.level}`);
+  /* ZIP 文件名必须显式写 UTF-8:7za 默认按本地代码页(936)存名且不置 UTF-8 标志位,
+     中文名在其他工具(资源管理器/.NET/RAR/Bandizip)里会读成「������.txt」。
+     实测 -mcu=on 后资源管理器与 .NET 均能正确解出「中文名.txt」。 */
+  if (fmt === 'zip') args.push('-mcu=on');
   if (fmt === '7z') {
     if (job.level > 0 && job.dict) args.push(`-md=${job.dict}`);
     if (job.solid && job.solid !== 'auto') args.push(`-ms=${job.solid}`);
@@ -1277,6 +1284,12 @@ function compressArgs(job: CompressJob, output: string): string[] {
     if (fmt === '7z' && job.encryptHeaders) args.push('-mhe=on');
   }
   if (job.volume && (fmt === '7z' || fmt === 'zip')) args.push(`-v${job.volume}`);
+  if (job.excludePatterns?.length) {
+    for (const pat of job.excludePatterns) {
+      const clean = pat.trim();
+      if (clean) args.push(`-xr!${clean}`);
+    }
+  }
   args.push(...job.sources);
   return args;
 }
@@ -1716,6 +1729,102 @@ export async function runDelete(archive: string, entries: string[], onProgress: 
 }
 
 /* ------------------------------------------------------------------ */
+/* 包内编辑(重命名 / 删除条目,保存时一次性落盘)                        */
+/* ------------------------------------------------------------------ */
+
+/** 可直接编辑的格式:7z rn 仅对 zip/7z 可靠(实测),其余格式在 UI 层就不给入口 */
+const EDITABLE_EXT = /\.(zip|7z)$/i;
+
+/**
+ * 批量编辑条目:把重命名与删除排进同一事务,底部只替换一次归档。
+ * 先在副本上按顺序执行 rn / d,全部成功且结构校验通过才 swap;任一步失败 →
+ * 副本丢弃、原归档分毫未动(与 runDelete 同一套事务语义)。
+ * 前置校验在拷贝之前完成:目标重名、跨目录改名、条目已不存在都直接拒绝,
+ * 避免 7z rn 撞名后静默产生同名双条目(实测会留下两个 other.txt)。
+ */
+export async function runEdit(archive: string, edits: EntryEdit[], onProgress: ProgressFn, password?: string): Promise<{ taskId: string }> {
+  engineExe();
+  if (!edits.length) throw new EngineError(ERR.BAD_PARAM, '没有要保存的更改。');
+  if (!EDITABLE_EXT.test(archive)) {
+    throw new EngineError(ERR.BAD_PARAM, '当前格式不支持直接编辑,只有 ZIP / 7Z 可以重命名或删除其中的条目。');
+  }
+
+  const info: ArchiveInfo = await listArchive(archive, password);
+  /* 加密包:7z 改中央目录并不需要口令(实测 zip 的 rn/d 都能过),但随后的完整性校验
+     必须解一遍密文;没有口令就等于「改了但没验」,所以直接拒绝并让 UI 索密 */
+  if (info.hasEncrypted && !password) {
+    throw new EngineError(ERR.NEED_PASSWORD, '压缩包已加密,请先输入密码再保存更改。');
+  }
+  const live = new Map<string, string>();
+  for (const e of info.entries) if (!e.isDir) live.set(e.path.toLowerCase(), e.path);
+  const dirOf = (p: string) => p.slice(0, p.lastIndexOf('/') + 1);
+
+  /* 先删后改:UI 允许「改名 A→B」与「删除原 B」同时排队,只有先腾出名字再改名才不会撞名。
+     校验与执行用同一顺序,否则校验通过、执行却报「已存在同名条目」 */
+  const dels = edits.filter((op): op is Extract<EntryEdit, { kind: 'delete' }> => op.kind === 'delete');
+  const rens = edits.filter((op): op is Extract<EntryEdit, { kind: 'rename' }> => op.kind === 'rename');
+  const ordered: EntryEdit[] = [...dels, ...rens];
+
+  for (const op of dels) {
+    const hit = live.get(op.path.toLowerCase());
+    if (!hit) throw new EngineError(ERR.BAD_PARAM, `要删除的条目已不存在:${op.path}`);
+    live.delete(op.path.toLowerCase());
+  }
+  for (const op of rens) {
+    const from = live.get(op.from.toLowerCase());
+    if (!from) throw new EngineError(ERR.BAD_PARAM, `要重命名的条目已不存在:${op.from}`);
+    const to = op.to.replace(/\\/g, '/').trim().replace(/^\/+/, '');
+    if (!to || to.endsWith('/')) throw new EngineError(ERR.BAD_NAME, '新名称不能为空,也不能是目录。');
+    if (to.toLowerCase() === from.toLowerCase()) throw new EngineError(ERR.BAD_PARAM, '新名称与原名称相同。');
+    if (dirOf(to) !== dirOf(from)) throw new EngineError(ERR.BAD_PARAM, '只支持在同目录内重命名。');
+    if (live.has(to.toLowerCase())) throw new EngineError(ERR.EXISTS, `已存在同名条目:${to.slice(dirOf(to).length)}`);
+    live.delete(from.toLowerCase());
+    live.set(to.toLowerCase(), to);
+  }
+
+  const taskId = randomUUID();
+  const uid = taskId.slice(0, 8);
+  const handle: TaskHandle = { proc: null, cancelled: false };
+  tasks.set(taskId, handle);
+  emitStart(taskId, 'edit', onProgress);
+  (async () => {
+    let tmp: string | undefined;
+    let handedOff = false;
+    try {
+      tmp = stageForModify(archive, uid).tmp;
+      const exe = await engineFor(tmp);
+      for (const op of ordered) {
+        const args = op.kind === 'rename' ? ['rn', '-y'] : ['d', '-y', '-spd'];
+        /* ZIP 改名必须显式写 UTF-8:rn 默认按本地代码页落名且不置标志位,
+           实测「中文二.txt」在资源管理器里会读成「������.txt」;-mcu=on 后正常 */
+        if (op.kind === 'rename' && /\.zip$/i.test(archive)) args.push('-mcu=on');
+        if (password) args.push(`-p${password}`);
+        args.push(tmp);
+        if (op.kind === 'rename') args.push(op.from, op.to);
+        else args.push(op.path);
+        const r = await runStep(handle, taskId, 'edit', args, onProgress, exe);
+        if (handle.cancelled) return finishCancel(taskId, 'edit', onProgress);
+        if (r.code > 1) {
+          const why = interpretFailure(r.code, r.stdout);
+          return emitError(taskId, 'edit', onProgress, `${why.message}原压缩包未做任何修改。`, why.needsPassword ? ERR.NEED_PASSWORD : undefined);
+        }
+      }
+      await verifyArchiveArtifact(tmp, password);
+      handedOff = true;
+      commitTxnSwap(archive, tmp, uid);
+      emitDone(taskId, 'edit', onProgress, '');
+    } catch (err) {
+      const e = err as EngineError;
+      emitError(taskId, 'edit', onProgress, e.message ?? String(err), e.code);
+    } finally {
+      if (!handedOff && tmp) abortTxn(uid, tmp);
+      tasks.delete(taskId);
+    }
+  })();
+  return { taskId };
+}
+
+/* ------------------------------------------------------------------ */
 /* 辅助                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1768,4 +1877,257 @@ export function quickExtractDest(archive: string): string {
   let i = 2;
   while (fs.existsSync(p)) p = path.join(dir, `${stem} (${i++})`);
   return p;
+}
+
+/* ------------------------------------------------------------------ */
+/* 跨平台兼容性体检 / 文件哈希 / 包内直接编辑写回 / 单包格式转换         */
+/* ------------------------------------------------------------------ */
+
+const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const WIN_ILLEGAL_RE = /[<>:"|?*]/;
+const JUNK_FILE_RE = /^(\.ds_store|\._.+|thumbs\.db|desktop\.ini|__macosx|\.spotlight-v100)$/i;
+
+/** 轻量扫描待压缩源文件的跨平台兼容性风险(上限 1500 项,防巨型目录卡顿) */
+export function checkCompatIssues(sources: string[], purpose: 'general' | 'windows' | 'macos' | 'linux'): CompatWarning[] {
+  const out: CompatWarning[] = [];
+  let visited = 0;
+  const MAX_VISIT = 1500;
+  const MAX_WARN = 30;
+
+  const inspect = (p: string, rel: string) => {
+    if (visited >= MAX_VISIT || out.length >= MAX_WARN) return;
+    visited++;
+    const name = path.basename(p);
+    if (JUNK_FILE_RE.test(name)) {
+      out.push({ path: rel, reason: 'junk', detail: `系统辅助文件 (${name})` });
+      return;
+    }
+    if (purpose === 'windows') {
+      if (WIN_RESERVED_RE.test(name)) {
+        out.push({ path: rel, reason: 'reserved', detail: `Windows 保留设备名 (${name})` });
+      } else if (WIN_ILLEGAL_RE.test(name) || /[. ]$/.test(name)) {
+        out.push({ path: rel, reason: 'illegal', detail: `包含 Windows 非法字符或尾随点/空格 (${name})` });
+      } else if (rel.length > 220) {
+        out.push({ path: rel, reason: 'long_path', detail: `相对路径过长 (${rel.length} 字符)` });
+      }
+    }
+    try {
+      const st = fs.lstatSync(p);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        for (const ent of fs.readdirSync(p)) {
+          if (visited >= MAX_VISIT || out.length >= MAX_WARN) break;
+          inspect(path.join(p, ent), rel ? `${rel}/${ent}` : ent);
+        }
+      }
+    } catch { /* 无法访问时静默跳过 */ }
+  };
+
+  for (const s of sources) inspect(s, path.basename(s));
+  return out;
+}
+
+const CRC32_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+/** 流式计算本地文件的 SHA-256 / MD5 / CRC32(大文件低内存) */
+export function computeFileHash(filePath: string): Promise<FileHashResult> {
+  return new Promise((resolve, reject) => {
+    const sha = createHash('sha256');
+    const md5 = createHash('md5');
+    let crc = 0xffffffff;
+    let size = 0;
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      size += buf.length;
+      sha.update(buf);
+      md5.update(buf);
+      for (let i = 0; i < buf.length; i++) {
+        crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+      }
+    });
+    rs.on('error', reject);
+    rs.on('end', () => {
+      resolve({
+        sha256: sha.digest('hex'),
+        md5: md5.digest('hex'),
+        crc32: ((crc ^ 0xffffffff) >>> 0).toString(16).toUpperCase().padStart(8, '0'),
+        size,
+      });
+    });
+  });
+}
+
+/** 计算压缩包内单个条目的 SHA-256 / MD5 / CRC32(临时提取后自动清理) */
+export async function computeEntryHash(archive: string, entry: string, password?: string): Promise<FileHashResult> {
+  let local: string | null = null;
+  try {
+    local = await extractSingleToTemp(archive, entry, password);
+    return await computeFileHash(local);
+  } finally {
+    if (local) {
+      try { fs.rmSync(path.dirname(local), { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * 事务化写回单个已修改条目到单卷 .zip / .7z 归档:
+ * 1) 把修改后的本地文件放到隔离目录下与原 entry 相同的相对路径;
+ * 2) 走 stageForModify 同目录副本 + 7z 更新 + verifyArchiveArtifact 校验 + commitTxnSwap 原子替换。
+ */
+export async function replaceEntryInArchive(
+  archive: string,
+  entry: string,
+  localFile: string,
+  password?: string,
+): Promise<void> {
+  if (!/\.(zip|7z)$/i.test(archive)) {
+    throw new EngineError(ERR.BAD_PARAM, '仅支持对单卷 ZIP / 7Z 归档自动写回。');
+  }
+  const segs = sanitizeEntryPath(entry);
+  if (!segs) throw new EngineError(ERR.UNSAFE_PATH, '条目路径不安全，已拒绝写回。');
+  assertZipPw(archive, password);
+
+  const uid = randomUUID().slice(0, 8);
+  const stageRoot = path.join(os.tmpdir(), 'TongZip', `wb-${uid}`);
+  const stagedFile = path.join(stageRoot, ...segs);
+  let tmp = '';
+  let handedOff = false;
+
+  try {
+    fs.mkdirSync(path.dirname(stagedFile), { recursive: true });
+    fs.copyFileSync(localFile, stagedFile);
+
+    tmp = stageForModify(archive, uid).tmp;
+    const relTarget = segs.join(path.sep);
+    const args = ['a', '-y'];
+    if (/\.zip$/i.test(archive)) args.push('-mcu=on');
+    if (password) args.push(`-p${password}`);
+    args.push(tmp, relTarget);
+
+    const exe = engineExe();
+    await new Promise<void>((resolve, reject) => {
+      execFile(exe, args, { cwd: stageRoot, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+        if (err) {
+          const out = `${stdout ?? ''}\n${stderr ?? ''}`;
+          const info = interpretFailure(typeof err.code === 'number' ? err.code : 2, out);
+          reject(new EngineError(info.needsPassword ? ERR.NEED_PASSWORD : 'ERROR', info.message));
+        } else {
+          resolve();
+        }
+      });
+    });
+
+    await verifyArchiveArtifact(tmp, password, TXN_MODIFY_TEST_MAX);
+    handedOff = true;
+    commitTxnSwap(archive, tmp, uid);
+  } finally {
+    if (!handedOff && tmp) abortTxn(uid, tmp);
+    try { fs.rmSync(stageRoot, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * 一键无损转换压缩包格式(如 RAR/ZIP/TAR → 7Z/ZIP/TAR.GZ):
+ * 先解到私有临时区,再用目标格式事务化打包校验并原子落盘,完成后自动清理临时区。
+ */
+export async function runConvert(
+  archive: string,
+  output: string,
+  format: ArchiveFormat,
+  level: number,
+  password: string | undefined,
+  onProgress: ProgressFn,
+): Promise<{ taskId: string }> {
+  engineExe();
+  if (!isCreatableFormat(format)) throw new EngineError(ERR.BAD_PARAM, `不支持转换为 ${format} 格式。`);
+  assertZipPw(archive, password);
+
+  const taskId = randomUUID();
+  const uid = taskId.slice(0, 8);
+  const handle: TaskHandle = { proc: null, cancelled: false };
+  tasks.set(taskId, handle);
+  emitStart(taskId, 'compress', onProgress);
+
+  (async () => {
+    const workDir = path.join(os.tmpdir(), 'TongZip', `conv-${uid}`);
+    const outDir = path.dirname(output);
+    const stagePath = path.join(outDir, `${path.basename(output)}.${uid}${TXN_TMP_EXT}`);
+    let tar = '';
+    let handedOff = false;
+    let release: (() => void) | null = null;
+    try {
+      release = await acquireHeavySlot(handle);
+      if (handle.cancelled) return finishCancel(taskId, 'compress', onProgress);
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.mkdirSync(outDir, { recursive: true });
+
+      const src = await resolveTarget(archive, password);
+      const extExe = await engineFor(src);
+      const exArgs = ['x', '-y', '-aoa'];
+      if (password) exArgs.push(`-p${password}`);
+      exArgs.push(src, `-o${workDir}`);
+      const rEx = await runStep(handle, taskId, 'compress', exArgs, (ev) => {
+        onProgress({ ...ev, percent: ev.percent >= 0 ? Math.round(ev.percent * 0.5) : -1 });
+      }, extExe);
+      if (handle.cancelled) return finishCancel(taskId, 'compress', onProgress);
+      if (rEx.code > 1) {
+        const fail = interpretFailure(rEx.code, rEx.stdout);
+        return emitError(taskId, 'compress', onProgress, fail.message, fail.needsPassword ? ERR.NEED_PASSWORD : undefined);
+      }
+
+      const items = fs.readdirSync(workDir).map((n) => path.join(workDir, n));
+      if (!items.length) return emitError(taskId, 'compress', onProgress, '原压缩包为空，无法转换。');
+
+      const compound = COMPOUND[format];
+      const fakeJob: CompressJob = {
+        sources: items, output, format, level,
+        dict: format === '7z' ? (level >= 9 ? '64m' : '16m') : '16m',
+        solid: format === '7z' && level >= 9 ? 'on' : 'auto',
+        multiThread: true,
+      };
+      if (compound) {
+        tar = path.join(os.tmpdir(), `tongzip-conv-${uid}.tar`);
+        const r1 = await runStep(handle, taskId, 'compress', compressArgs({ ...fakeJob, format: 'tar' }, tar), (ev) => {
+          onProgress({ ...ev, percent: ev.percent >= 0 ? 50 + Math.round(ev.percent * 0.25) : -1 });
+        }, engineExe());
+        if (handle.cancelled) return finishCancel(taskId, 'compress', onProgress);
+        if (r1.code > 1) return emitError(taskId, 'compress', onProgress, interpretFailure(r1.code, r1.stdout).message);
+        const r2 = await runStep(handle, taskId, 'compress', ['a', '-y', `-t${compound}`, stagePath, tar], (ev) => {
+          onProgress({ ...ev, percent: ev.percent >= 0 ? 75 + Math.round(ev.percent * 0.25) : -1 });
+        }, engineExe());
+        if (handle.cancelled) return finishCancel(taskId, 'compress', onProgress);
+        if (r2.code > 1 || !fs.existsSync(stagePath)) return emitError(taskId, 'compress', onProgress, interpretFailure(r2.code, r2.stdout).message);
+      } else {
+        const rPack = await runStep(handle, taskId, 'compress', compressArgs(fakeJob, stagePath), (ev) => {
+          onProgress({ ...ev, percent: ev.percent >= 0 ? 50 + Math.round(ev.percent * 0.5) : -1 });
+        }, engineExe());
+        if (handle.cancelled) return finishCancel(taskId, 'compress', onProgress);
+        if (rPack.code > 1) return emitError(taskId, 'compress', onProgress, interpretFailure(rPack.code, rPack.stdout).message);
+      }
+      await verifyArchiveArtifact(stagePath, undefined, TXN_CREATE_TEST_MAX);
+      handedOff = true;
+      commitTxnSwap(output, stagePath, uid);
+      emitDone(taskId, 'compress', onProgress, path.basename(output));
+    } catch (err) {
+      const e = err as EngineError;
+      emitError(taskId, 'compress', onProgress, e.message ?? String(err), e.code);
+    } finally {
+      if (!handedOff && stagePath) rmTxnTmp(stagePath);
+      if (tar) { try { fs.rmSync(tar, { force: true }); } catch { /* ignore */ } }
+      try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      release?.();
+      tasks.delete(taskId);
+    }
+  })();
+
+  return { taskId };
 }

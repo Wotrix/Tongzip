@@ -3,8 +3,8 @@
  */
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
-  AppAbout, ArchiveFile, ArchiveInfo, AssociationStatus, CompressJob, ConflictChoice, ConflictRequest, EngineInfo, EntryPreview, ExtractJob, ExtractStart, FolderEntry,
-  IpcResult, LaunchPayload, OpenProgress, PersistedTask, ProgressEvent, ScanProgress, Settings, ShellState, TxnRecoveryInfo, UpdateCheck,
+  AppAbout, ArchiveFile, ArchiveFormat, ArchiveInfo, AssociationStatus, CompatWarning, CompressJob, ConflictChoice, ConflictRequest, DirectEditEvent, EngineInfo, EntryEdit, EntryPreview, ExtractJob, ExtractStart, FileHashResult, FolderEntry,
+  IpcResult, LaunchPayload, MiniPayload, OpenProgress, PasswordEntry, PersistedTask, PreviewPayload, ProgressEvent, ScanProgress, Settings, ShelfItem, ShellState, TxnRecoveryInfo, UpdateCheck,
 } from '../shared/types';
 
 type Unsub = () => void;
@@ -32,6 +32,32 @@ const api = {
     ipcRenderer.invoke('tz:test', { archive, password }),
   deleteEntries: (archive: string, entries: string[], password?: string): Promise<IpcResult<{ taskId: string }>> =>
     ipcRenderer.invoke('tz:delete-entries', { archive, entries, password }),
+  /* 包内编辑一次性落盘 */
+  editEntries: (archive: string, edits: EntryEdit[], password?: string): Promise<IpcResult<{ taskId: string }>> =>
+    ipcRenderer.invoke('tz:edit-entries', { archive, edits, password }),
+  /** 一键无损转换压缩包格式 */
+  convertArchive: (archive: string, output: string, format: ArchiveFormat, level?: number, password?: string): Promise<IpcResult<{ taskId: string }>> =>
+    ipcRenderer.invoke('tz:convert-archive', { archive, output, format, level, password }),
+  /** 跨平台压缩前兼容性体检 */
+  checkCompat: (sources: string[], purpose: 'general' | 'windows' | 'macos' | 'linux'): Promise<IpcResult<CompatWarning[]>> =>
+    ipcRenderer.invoke('tz:check-compat', { sources, purpose }),
+  /** 磁盘文件与包内条目哈希(SHA-256 / MD5 / CRC32) */
+  hashFile: (filePath: string): Promise<IpcResult<FileHashResult>> => ipcRenderer.invoke('tz:hash-file', filePath),
+  hashEntry: (archive: string, entry: string, password?: string): Promise<IpcResult<FileHashResult>> =>
+    ipcRenderer.invoke('tz:hash-entry', { archive, entry, password }),
+  /** 包内直接编辑自动写回 */
+  directEditStart: (archive: string, entry: string, password?: string): Promise<IpcResult<{ id: string; localFile: string }>> =>
+    ipcRenderer.invoke('tz:direct-edit-start', { archive, entry, password }),
+  directEditStop: (id: string): Promise<boolean> => ipcRenderer.invoke('tz:direct-edit-stop', id),
+  directEditList: (): Promise<{ id: string; archive: string; entry: string }[]> => ipcRenderer.invoke('tz:direct-edit-list'),
+  onDirectEditEvent: (fn: (ev: DirectEditEvent) => void): Unsub => {
+    const h = (_e: unknown, ev: DirectEditEvent) => fn(ev);
+    ipcRenderer.on('tz:direct-edit-event', h);
+    return () => ipcRenderer.off('tz:direct-edit-event', h);
+  },
+  /** 文件盒物化(磁盘文件 + 跨归档条目统一准备) */
+  materializeShelf: (items: ShelfItem[], destDir?: string): Promise<IpcResult<string[]>> =>
+    ipcRenderer.invoke('tz:materialize-shelf', { items, destDir }),
   renameArchive: (archive: string, newName: string): Promise<IpcResult<{ newPath: string }>> =>
     ipcRenderer.invoke('tz:archive-rename', { archive, newName }),
   cancelTask: (taskId: string): Promise<IpcResult<boolean>> =>
@@ -46,6 +72,10 @@ const api = {
     ipcRenderer.invoke('tz:extract-single', { archive, entry, password }),
   dragEntry: (archive: string, entry: string, password?: string): Promise<IpcResult<string>> =>
     ipcRenderer.invoke('tz:drag-entry', { archive, entry, password }),
+
+  /** 缩略图:图片用真实内容,其他文件用系统关联图标,返回 data URL */
+  thumbnail: (archive: string, entry: string, password?: string): Promise<IpcResult<string | null>> =>
+    ipcRenderer.invoke('tz:thumbnail', { archive, entry, password }),
 
   /* 系统对话 */
   pickFiles: (): Promise<IpcResult<string[]>> => ipcRenderer.invoke('tz:pick-files'),
@@ -89,6 +119,8 @@ const api = {
   winClose: () => ipcRenderer.invoke('tz:win-close'),
   /** 切换本窗口置顶,回读切换后的真实状态 */
   winPin: (): Promise<boolean> => ipcRenderer.invoke('tz:win-pin'),
+  /** 只读查询本窗口是否置顶 */
+  winPinStatus: (): Promise<boolean> => ipcRenderer.invoke('tz:win-pin-status'),
   /** 直启流程需要用户决策(密码/冲突/错误提示)时把主窗亮出来 */
   showMainWindow: (): Promise<boolean> => ipcRenderer.invoke('tz:win-show-main'),
   /* 解压冲突:独立小窗(不亮主界面),选完由主进程直接起任务 */
@@ -106,6 +138,29 @@ const api = {
   /** 渲染层启动任务后登记路径(invoke 返回时才知道 taskId) */
   taskPathSet: (taskId: string, p: { archive?: string; output?: string; dest?: string }): Promise<boolean> =>
     ipcRenderer.invoke('tz:task-path-set', taskId, p),
+
+  /* Mini 快速浏览窗口:主窗打开小窗 + 小窗读取自己的启动上下文 */
+  miniWindowOpen: (p: MiniPayload): Promise<boolean> => ipcRenderer.invoke('tz:mini-window-open', p),
+  miniContext: (): Promise<MiniPayload | null> => ipcRenderer.invoke('tz:mini-context'),
+  /** Mini「打开工作区」:亮主窗并以浏览标签打开指定包 */
+  launchMiniWorkspace: (archive: string, prefix?: string): Promise<boolean> =>
+    ipcRenderer.invoke('tz:mini-open-workspace', archive, prefix),
+
+  /* 右侧预览抽屉:主窗推送选中项,抽屉读取自身上下文 */
+  previewOpen: (p: PreviewPayload): Promise<boolean> => ipcRenderer.invoke('tz:preview-open', p),
+  previewClose: (): Promise<boolean> => ipcRenderer.invoke('tz:preview-close'),
+  previewContext: (): Promise<PreviewPayload | null> => ipcRenderer.invoke('tz:preview-context'),
+  onPreviewData: (fn: (p: PreviewPayload) => void): Unsub => {
+    const h = (_e: unknown, p: PreviewPayload) => fn(p);
+    ipcRenderer.on('tz:preview-data', h);
+    return () => ipcRenderer.off('tz:preview-data', h);
+  },
+  /** 抽屉被用户关掉时通知主窗,把工具栏状态收回 */
+  onPreviewClosed: (fn: () => void): Unsub => {
+    const h = () => fn();
+    ipcRenderer.on('tz:preview-closed', h);
+    return () => ipcRenderer.off('tz:preview-closed', h);
+  },
 
   /* 任务历史(3.4):主进程持久化+恢复状态机后的记录;清空同步落盘 */
   historyGet: (): Promise<PersistedTask[]> => ipcRenderer.invoke('tz:history-get'),
@@ -168,6 +223,13 @@ const api = {
     ipcRenderer.invoke('tz:smart-dest', archive, password),
   inferFormat: (output: string): Promise<string> => ipcRenderer.invoke('tz:infer-format', output),
   exists: (p: string): Promise<boolean> => ipcRenderer.invoke('tz:exists', p),
+  /* 加密密码本(复刻 ArcZip PasswordBookManager) */
+  pwbookList: (): Promise<IpcResult<PasswordEntry[]>> => ipcRenderer.invoke('tz:pwbook-list'),
+  pwbookFind: (archive: string): Promise<IpcResult<string | null>> => ipcRenderer.invoke('tz:pwbook-find', archive),
+  pwbookPut: (key: string, label: string, password: string): Promise<IpcResult<boolean>> =>
+    ipcRenderer.invoke('tz:pwbook-put', { key, label, password }),
+  pwbookRemove: (key: string): Promise<IpcResult<boolean>> => ipcRenderer.invoke('tz:pwbook-remove', key),
+  pwbookClear: (): Promise<IpcResult<boolean>> => ipcRenderer.invoke('tz:pwbook-clear'),
   onThemeChanged: (fn: (dark: boolean) => void): Unsub => {
     const h = (_e: unknown, dark: boolean) => fn(dark);
     ipcRenderer.on('tz:theme-changed', h);

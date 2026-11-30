@@ -13,7 +13,7 @@
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows" />
   <img alt="Electron 33" src="https://img.shields.io/badge/Electron-33-47848F?logo=electron" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?logo=react" />
-  <img alt="7-Zip 21.07" src="https://img.shields.io/badge/7--Zip-21.07-000000" />
+  <img alt="7-Zip 25.01" src="https://img.shields.io/badge/7--Zip-25.01-000000" />
 </p>
 
 ![TongZip 主界面](docs/screenshots/home.png)
@@ -48,7 +48,7 @@ TongZip 不是把 7-Zip 的命令行包一层就结束。它把**压缩包浏览
 | `tar.gz` / `tar.bz2` / `tar.xz` | Linux / macOS 常见分发格式 |
 | `tar` | 仅打包，不压缩 |
 
-可打开 7-Zip 21.07 支持的常见归档，包括 7z、zip/zipx、tar、gz、bz2、xz、lzma、cab，以及 apk、jar、docx、xlsx、epub 等基于 ZIP 的容器格式。
+可打开 7-Zip 25.01 支持的常见归档，包括 7z、zip/zipx、tar、gz、bz2、xz、lzma、cab、rar，以及 apk、jar、docx、xlsx、epub 等基于 ZIP 的容器格式。
 
 ### 任务窗
 
@@ -111,12 +111,12 @@ release/
 src/                 React 19 渲染层（首页、压缩包浏览、设置、任务窗）
 electron/            Electron 主进程、preload、右键菜单、更新器、归档引擎
 shared/types.ts      主进程 / 渲染层共享类型与格式协议
-engine/7za.exe       7-Zip 21.07 命令行引擎
+engine/7za.exe       7-Zip 25.01 引擎与 C++ 原生桥接
 scripts/             自测、格式矩阵、崩溃演练、安装探针与质量门禁
 docs/                开发说明与阶段验收记录
 ```
 
-技术栈：Electron 33、React 19、TypeScript 5、Vite 6、Tailwind CSS 4、Radix UI、electron-updater、7-Zip 21.07。
+技术栈：Electron 33、React 19、TypeScript 5、Vite 6、Tailwind CSS 4、Radix UI、electron-updater、7-Zip 25.01。
 
 ## 说明
 

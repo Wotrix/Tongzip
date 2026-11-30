@@ -1,89 +1,124 @@
 /**
- * 最近文件页 — 最近打开过的压缩包(真实记录),带体积与存在校验
+ * 最近文件页 — 干净列表,无冗余说明副标题
  */
 import { useEffect, useState } from 'react';
 import FileGlyph from '../components/FileGlyph';
-import { ContextMenu, useToast } from '../components/ui';
-import { IconFolderOpen, IconReveal, IconCopy, IconDelete } from '../components/icons';
+import { ContextMenu, EmptyState, useToast } from '../components/ui';
+import { IconFolderOpen, IconReveal, IconCopy, IconDelete, IconZap, IconClock } from '../components/icons';
 import { basename, parentDir, fmtBytes } from '../lib/format';
+import { splitStemExt } from './Home';
 import { cn } from '@/lib/utils';
 
-export default function RecentFiles({ recents, onOpen, onRemoveRecent }: {
+export default function RecentFiles({ recents, onOpen, onQuickExtract, onRemoveRecent }: {
   recents: string[];
   onOpen(p: string): void;
-  /** 从最近列表移除一项(右键菜单) */
+  onQuickExtract(p: string): void;
   onRemoveRecent(p: string): void;
 }) {
   const toast = useToast();
   const [sizes, setSizes] = useState(new Map<string, number>());
   const [alive, setAlive] = useState<Set<string>>(new Set());
-  /** 行的右键菜单锚点 */
   const [rowMenu, setRowMenu] = useState<{ x: number; y: number; path: string } | null>(null);
 
   useEffect(() => {
     void (async () => {
       const okSet = new Set<string>();
       const sizeMap = new Map<string, number>();
-      for (const p of recents) {
-        const a = await window.tz.exists(p);
-        if (!a) continue;
+      await Promise.all(recents.map(async (p) => {
+        if (!(await window.tz.exists(p))) return;
         okSet.add(p);
         const s = await window.tz.totalSize([p]);
         if (s.ok) sizeMap.set(p, s.data);
-        setSizes(new Map(sizeMap));
-      }
+      }));
+      setSizes(sizeMap);
       setAlive(okSet);
     })();
   }, [recents]);
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto px-8 pt-[26px] pb-12">
-      <div className="mb-[18px]">
-        <h2 className="text-[19px] font-bold">最近文件</h2>
-        <p className="mt-1 text-[12.5px] text-muted-foreground">最近打开过的压缩包，按时间由新到旧排列。</p>
+    <div className="min-h-0 flex-1 overflow-auto px-8 pt-6 pb-10">
+      <div className="mb-4 flex items-center justify-between">
+        <h1 className="text-[19px] font-bold tracking-[-.01em]">最近文件</h1>
+        {recents.length > 0 && (
+          <span className="text-[12px] tabular-nums text-muted-foreground">{recents.length} 项</span>
+        )}
       </div>
+
       {recents.length === 0 ? (
-        <div className="flex flex-col items-center gap-2.5 py-16 text-center text-[13px] text-muted-foreground">
-          <FileGlyph name="a.7z" isDir={false} size={34} />
-          <div>还没有打开过压缩包</div>
-          <small className="text-[11.5px]">从首页「打开压缩包」或直接把文件拖进窗口</small>
-        </div>
+        <EmptyState icon={<IconClock />} title="暂无最近文件" />
       ) : (
         <div className="flex flex-col gap-0.5">
-          {recents.map((p) => (
-            <div key={p} className={cn(
-              'group grid h-12 cursor-pointer grid-cols-[30px_minmax(0,1fr)_96px_34px] items-center gap-2.5',
-              'rounded-[10px] px-2.5 transition-colors hover:bg-accent active:bg-[var(--bg-active)]',
-              !alive.has(p) && 'cursor-default opacity-50',
-            )} title={p}
-              onClick={() => alive.has(p) && onOpen(p)}
-              onContextMenu={(e) => { e.preventDefault(); setRowMenu({ x: e.clientX, y: e.clientY, path: p }); }}>
-              <FileGlyph name={basename(p)} isDir={false} size={24} tag />
-              <span className="flex min-w-0 flex-col">
-                <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[13.5px] font-medium text-foreground">{basename(p)}</span>
-                <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[11.5px] text-muted-foreground">{parentDir(p)}</span>
-              </span>
-              <span className="overflow-hidden text-ellipsis whitespace-nowrap text-xs text-muted-foreground tabular-nums">{alive.has(p) ? fmtBytes(sizes.get(p) ?? 0) : '文件已移除'}</span>
-              <button className="grid size-[26px] place-items-center justify-self-end rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-[var(--bg-active)] hover:text-foreground group-hover:opacity-100" title="打开文件位置"
-                onClick={(e) => { e.stopPropagation(); void window.tz.revealInExplorer(p); }}>
-                <IconReveal className="size-[14px]" />
-              </button>
-            </div>
-          ))}
+          {recents.map((p) => {
+            const ok = alive.has(p);
+            const { stem, ext } = splitStemExt(basename(p));
+            return (
+              <div
+                key={p}
+                className={cn(
+                  'group grid h-12 cursor-pointer grid-cols-[minmax(200px,1.4fr)_minmax(140px,1fr)_92px_64px] items-center gap-3 rounded-[9px] px-2.5 transition-colors hover:bg-muted/70 active:bg-[var(--bg-active)]',
+                  !ok && 'cursor-default opacity-50',
+                )}
+                title={p}
+                onClick={() => ok && onOpen(p)}
+                onContextMenu={(e) => { e.preventDefault(); setRowMenu({ x: e.clientX, y: e.clientY, path: p }); }}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <FileGlyph name={basename(p)} isDir={false} size={20} />
+                  <span className="truncate text-[14px] font-medium text-foreground">{stem}</span>
+                  {ext && <span className="shrink-0 font-mono text-[12px] font-semibold text-primary-text">{ext}</span>}
+                </div>
+                <span className="truncate font-mono text-[12px] text-muted-foreground">{parentDir(p)}</span>
+                <span className="text-right text-[12px] tabular-nums text-muted-foreground">
+                  {ok ? fmtBytes(sizes.get(p) ?? 0) : '已移除'}
+                </span>
+                <span className="flex justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                  {ok && (
+                    <>
+                      <button
+                        type="button"
+                        title="智能解压"
+                        aria-label="智能解压"
+                        onClick={(e) => { e.stopPropagation(); onQuickExtract(p); }}
+                        className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--bg-active)] hover:text-primary-text"
+                      >
+                        <IconZap className="size-[14px]" />
+                      </button>
+                      <button
+                        type="button"
+                        title="打开所在文件夹"
+                        aria-label="定位"
+                        onClick={(e) => { e.stopPropagation(); void window.tz.revealInExplorer(p); }}
+                        className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--bg-active)] hover:text-foreground"
+                      >
+                        <IconReveal className="size-[14px]" />
+                      </button>
+                    </>
+                  )}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
 
       {rowMenu && (() => {
-        const p = rowMenu.path, ok = alive.has(p);
+        const p = rowMenu.path;
+        const ok = alive.has(p);
         const close = () => setRowMenu(null);
         return (
-          <ContextMenu x={rowMenu.x} y={rowMenu.y} onClose={close} items={[
-            { label: '打开', icon: <IconFolderOpen />, disabled: !ok, onClick: () => { close(); onOpen(p); } },
-            { label: '打开文件位置', icon: <IconReveal />, disabled: !ok, onClick: () => { close(); void window.tz.revealInExplorer(p); } },
-            { label: '复制文件路径', icon: <IconCopy />, onClick: () => { close(); void navigator.clipboard.writeText(p).then(() => toast('已复制到剪贴板')).catch(() => toast('复制失败', 'err')); } },
-            { sep: true, label: '' },
-            { label: '从最近列表移除', icon: <IconDelete />, danger: true, onClick: () => { close(); onRemoveRecent(p); } },
-          ]} />
+          <ContextMenu
+            x={rowMenu.x}
+            y={rowMenu.y}
+            onClose={close}
+            items={[
+              { label: '打开', icon: <IconFolderOpen />, disabled: !ok, onClick: () => { close(); onOpen(p); } },
+              { label: '智能解压', icon: <IconZap />, disabled: !ok, onClick: () => { close(); onQuickExtract(p); } },
+              { label: '打开文件位置', icon: <IconReveal />, disabled: !ok, onClick: () => { close(); void window.tz.revealInExplorer(p); } },
+              { label: '复制路径', icon: <IconCopy />, onClick: () => { close(); void navigator.clipboard.writeText(p).then(() => toast('已复制路径')).catch(() => toast('复制失败', 'err')); } },
+              { sep: true, label: '' },
+              { label: '移除记录', icon: <IconDelete />, danger: true, onClick: () => { close(); onRemoveRecent(p); } },
+            ]}
+          />
         );
       })()}
     </div>

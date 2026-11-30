@@ -1,8 +1,8 @@
 /// <reference types="vite/client" />
 
 import type {
-  AppAbout, ArchiveFile, ArchiveInfo, AssociationStatus, CompressJob, ConflictChoice, ConflictRequest, EngineInfo, EntryPreview, ExtractJob, ExtractStart, FolderEntry,
-  IpcResult, LaunchPayload, OpenProgress, PersistedTask, ProgressEvent, ScanProgress, Settings, ShellState, TxnRecoveryInfo, UpdateCheck,
+  AppAbout, ArchiveFile, ArchiveFormat, ArchiveInfo, AssociationStatus, CompatWarning, CompressJob, ConflictChoice, ConflictRequest, DirectEditEvent, EngineInfo, EntryEdit, EntryPreview, ExtractJob, ExtractStart, FileHashResult, FolderEntry,
+  IpcResult, LaunchPayload, MiniPayload, OpenProgress, PasswordEntry, PersistedTask, PreviewPayload, ProgressEvent, ScanProgress, Settings, ShelfItem, ShellState, TxnRecoveryInfo, UpdateCheck,
 } from '@shared/types';
 
 declare global {
@@ -21,6 +21,22 @@ declare global {
       extract(job: ExtractJob): Promise<IpcResult<ExtractStart>>;
       test(archive: string, password?: string): Promise<IpcResult<{ taskId: string }>>;
       deleteEntries(archive: string, entries: string[], password?: string): Promise<IpcResult<{ taskId: string }>>;
+      /** 包内编辑(重命名/删除)一次性保存 */
+      editEntries(archive: string, edits: EntryEdit[], password?: string): Promise<IpcResult<{ taskId: string }>>;
+      /** 一键格式转换 */
+      convertArchive(archive: string, output: string, format: ArchiveFormat, level?: number, password?: string): Promise<IpcResult<{ taskId: string }>>;
+      /** 跨平台压缩前兼容性体检 */
+      checkCompat(sources: string[], purpose: 'general' | 'windows' | 'macos' | 'linux'): Promise<IpcResult<CompatWarning[]>>;
+      /** 文件与包内条目哈希(SHA-256 / MD5 / CRC32) */
+      hashFile(filePath: string): Promise<IpcResult<FileHashResult>>;
+      hashEntry(archive: string, entry: string, password?: string): Promise<IpcResult<FileHashResult>>;
+      /** 包内直接编辑自动写回 */
+      directEditStart(archive: string, entry: string, password?: string): Promise<IpcResult<{ id: string; localFile: string }>>;
+      directEditStop(id: string): Promise<boolean>;
+      directEditList(): Promise<{ id: string; archive: string; entry: string }[]>;
+      onDirectEditEvent(fn: (ev: DirectEditEvent) => void): () => void;
+      /** 文件盒物化 */
+      materializeShelf(items: ShelfItem[], destDir?: string): Promise<IpcResult<string[]>>;
       renameArchive(archive: string, newName: string): Promise<IpcResult<{ newPath: string }>>;
       cancelTask(taskId: string): Promise<IpcResult<boolean>>;
       taskPause(taskId: string): Promise<IpcResult<boolean>>;
@@ -28,6 +44,8 @@ declare global {
       totalSize(paths: string[]): Promise<IpcResult<number>>;
       extractSingleToTemp(archive: string, entry: string, password?: string): Promise<IpcResult<string>>;
       dragEntry(archive: string, entry: string, password?: string): Promise<IpcResult<string>>;
+      /** 缩略图 data URL(图片真实内容/其他文件系统图标);无缩略图返回 null */
+      thumbnail(archive: string, entry: string, password?: string): Promise<IpcResult<string | null>>;
       pickFiles(): Promise<IpcResult<string[]>>;
       pickFolder(): Promise<IpcResult<string | null>>;
       saveAs(defaultPath: string, filters: { name: string; extensions: string[] }[]): Promise<IpcResult<string | null>>;
@@ -57,6 +75,7 @@ declare global {
       winClose(): void;
       /** 切换本窗口置顶,回传切换后的状态 */
       winPin(): Promise<boolean>;
+      winPinStatus(): Promise<boolean>;
       /** 直启流程需要用户决策(密码/冲突/错误提示)时显示主窗 */
       showMainWindow(): Promise<boolean>;
       /** 解压冲突:交给主进程弹独立冲突窗口(不亮主界面) */
@@ -68,6 +87,16 @@ declare global {
       taskSnapshot(): Promise<ProgressEvent[]>;
       taskPaths(): Promise<Record<string, { archive?: string; output?: string; dest?: string }>>;
       taskPathSet(taskId: string, p: { archive?: string; output?: string; dest?: string }): Promise<boolean>;
+      /** Mini 快速浏览窗口:打开小窗并读取自身上下文 */
+      miniWindowOpen(p: MiniPayload): Promise<boolean>;
+      miniContext(): Promise<MiniPayload | null>;
+      launchMiniWorkspace(archive: string, prefix?: string): Promise<boolean>;
+      /** 右侧预览抽屉:主窗推送当前选中项;抽屉读取自身上下文/监听更新 */
+      previewOpen(p: PreviewPayload): Promise<boolean>;
+      previewClose(): Promise<boolean>;
+      previewContext(): Promise<PreviewPayload | null>;
+      onPreviewData(fn: (p: PreviewPayload) => void): () => void;
+      onPreviewClosed(fn: () => void): () => void;
       /** 持久化任务历史(已过启动恢复状态机);清空同步落盘 */
       historyGet(): Promise<PersistedTask[]>;
       historyClear(): Promise<boolean>;
@@ -91,6 +120,11 @@ declare global {
       smartDest(archive: string, password?: string): Promise<IpcResult<string>>;
       inferFormat(output: string): Promise<string>;
       exists(p: string): Promise<boolean>;
+      pwbookList(): Promise<IpcResult<PasswordEntry[]>>;
+      pwbookFind(archive: string): Promise<IpcResult<string | null>>;
+      pwbookPut(key: string, label: string, password: string): Promise<IpcResult<boolean>>;
+      pwbookRemove(key: string): Promise<IpcResult<boolean>>;
+      pwbookClear(): Promise<IpcResult<boolean>>;
       onThemeChanged(fn: (dark: boolean) => void): () => void;
     };
   }

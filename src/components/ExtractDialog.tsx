@@ -1,15 +1,18 @@
+/**
+ * 解压到指定目录对话框 — 零表单辅助标签(.label),自动接入密码本匹配
+ */
 import { useRef, useState } from 'react';
 import type { ExtractConflict, ExtractJob } from '@shared/types';
 import { ERR } from '@shared/types';
 import { Modal, useToast, useModalCloseBridge, ModalCloseBinder } from './ui';
-import { IconExtract } from './icons';
+import { IconDelete, IconExtract, IconFolder, IconOpen } from './icons';
+import FileGlyph from './FileGlyph';
 import { basename, parentDir, fmtBytes } from '../lib/format';
+import { cn } from '@/lib/utils';
 import type { AppApi } from '../App';
 
-/** 解压到指定目录对话框 */
 export default function ExtractDialog({ archive, entries, api, totalBytes, onClose }: {
   archive: string;
-  /** 要解压的归档内条目;空表示全部 */
   entries: string[];
   api: AppApi;
   totalBytes?: number;
@@ -17,24 +20,22 @@ export default function ExtractDialog({ archive, entries, api, totalBytes, onClo
 }) {
   const toast = useToast();
   const [close, bindClose] = useModalCloseBridge(onClose);
-  const [dest, setDest] = useState(() => `${parentDir(archive).replace(/\//g, '\\')}\\${basename(archive).replace(/(\.tar)?\.[^.]+$/i, '')}`);
+  const pkgDir = parentDir(archive).replace(/\//g, '\\');
+  const stem = basename(archive).replace(/(\.tar)?\.[^.]+$/i, '');
+  const sameFolder = `${pkgDir}\\${stem}`;
+
+  const [dest, setDest] = useState(() => sameFolder);
   const [overwrite, setOverwrite] = useState<ExtractJob['overwrite']>('ask');
+  const [trashAfter, setTrashAfter] = useState(false);
   const [busy, setBusy] = useState(false);
-  /* ask 预检发现的同名条目:非空时展示决策条,用户选完模式后重发 */
   const [conflicts, setConflicts] = useState<ExtractConflict[] | null>(null);
-  /* 条目落地重命名: entry → 新名;editing 为正在行内编辑的 entry */
   const [renames, setRenames] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [editVal, setEditVal] = useState('');
   const escRef = useRef(false);
 
-  /* 位置预设的判定基准:拿 dest 当前值反推高亮哪一项,避免另存一份状态与输入框不同步 */
-  const pkgDir = parentDir(archive).replace(/\//g, '\\');
-  const stem = basename(archive).replace(/(\.tar)?\.[^.]+$/i, '');
-  const sameFolder = `${pkgDir}\\${stem}`;
   const destMode: 'same' | 'here' | 'custom' = dest === sameFolder ? 'same' : dest === pkgDir ? 'here' : 'custom';
 
-  /* 目录条目(尾部斜杠)无扩展名概念;文件只输主名时自动保留原扩展名 */
   const extOf = (entry: string) => {
     if (/\/+\s*$/.test(entry)) return '';
     const n = basename(entry);
@@ -55,7 +56,6 @@ export default function ExtractDialog({ archive, entries, api, totalBytes, onClo
     setEditing(null);
   };
 
-  /* 进入编辑时只选中主名,扩展名不选 — 直接打字即可换名不换格式 */
   const selectStem = (el: HTMLInputElement, entry: string) => {
     const ext = extOf(entry);
     const stemLen = ext && el.value.toLowerCase().endsWith(ext.toLowerCase())
@@ -64,124 +64,238 @@ export default function ExtractDialog({ archive, entries, api, totalBytes, onClo
     el.setSelectionRange(0, stemLen > 0 ? stemLen : el.value.length);
   };
 
+  const pickCustomDir = async () => {
+    const r = await window.tz.pickFolder();
+    if (r.ok && r.data) {
+      setDest(entries.length === 1 ? r.data : `${r.data}\\${stem}`);
+    }
+  };
+
+  const resolvePw = async (explicit?: string): Promise<string | undefined> => {
+    if (explicit) return explicit;
+    const mem = api.lastPassword(archive);
+    if (mem) return mem;
+    try {
+      const found = await window.tz.pwbookFind?.(archive);
+      if (found?.ok && found.data) return found.data;
+    } catch { /* ignore */ }
+    return undefined;
+  };
+
   const start = async (password?: string, ov: ExtractJob['overwrite'] = overwrite) => {
     setBusy(true);
-    const job: ExtractJob = { archive, dest, entries, overwrite: ov, password, renames: Object.keys(renames).length ? renames : undefined };
+    const pw = await resolvePw(password);
+    const job: ExtractJob = {
+      archive,
+      dest,
+      entries,
+      overwrite: ov,
+      password: pw,
+      renames: Object.keys(renames).length ? renames : undefined,
+    };
     const r = await window.tz.extract(job);
     if (!r.ok) { setBusy(false); toast(r.message, 'err'); return; }
     if (r.data.conflicts?.length) { setBusy(false); setConflicts(r.data.conflicts); return; }
     if (!r.data.taskId) { setBusy(false); return; }
-    // 路径登记:任务窗「打开位置」双钮数据源(目标夹=dest,源包=archive)
     void window.tz.taskPathSet(r.data.taskId, { archive, dest: dest.replace(/\\/g, '/') });
     api.trackTask(r.data.taskId, 'extract', async (j) => {
       setBusy(false);
-      if (j.status === 'done') { toast(`已解压到 ${dest}`); }
-      else if (j.status === 'error') {
-        /* 机读码优先;includes 兜底兼容第三方引擎把密码错误写进自由文案的场景 */
+      if (j.status === 'done') {
+        if (pw) api.cachePassword(archive, pw);
+        if (trashAfter && !entries.length) {
+          const tr = await window.tz.trash([archive]);
+          toast(tr.ok ? `已解压到 ${dest}，原包已移入回收站` : `已解压到 ${dest}`);
+        } else {
+          toast(`已解压到 ${dest}`);
+        }
+      } else if (j.status === 'error') {
         if (j.code === ERR.NEED_PASSWORD || j.message?.includes('密码')) {
-          api.askPassword(archive, async (pw) => {
-            api.cachePassword(archive, pw); // 记住密码开启时,重试成功后缓存到会话
-            await start(pw, ov);
+          api.askPassword(archive, async (p) => {
+            await start(p, ov);
             return true;
           });
-        } else toast(j.message ?? '解压失败', 'err');
+        } else {
+          toast(j.message ?? '解压失败', 'err');
+        }
       }
     }, { label: basename(archive), path: archive, totalBytes });
-    // 任务已启动:解压对话框收起,进度/错误统一由独立任务窗口呈现
     close();
   };
 
   return (
-    <Modal title="解压到…" icon={<IconExtract />} onClose={onClose} width={480}>
+    <Modal
+      title={`解压 ${basename(archive)}`}
+      icon={<IconExtract />}
+      onClose={onClose}
+      width={496}
+    >
       <ModalCloseBinder bind={bindClose} />
-      <div className="stack">
-        {/* 源摘要:解哪个包、多大、解几项,不用读输入框也能确认没解错东西 */}
-        <div className="cz-summary" title={archive}>
-          <b>{basename(archive)}</b>
-          {totalBytes != null && <> · 约 {fmtBytes(totalBytes)}</>}
-          {entries.length > 0 ? <> · 已选 <b>{entries.length}</b> 项</> : ' · 全部条目'}
-        </div>
-        {/* 位置快捷预设:三种落点一次点定,不用手动改路径;自定义走系统选择器 */}
-        <div className="field">
-          <label>解压位置</label>
-          <div className="seg">
-            {([['same', '同名文件夹'], ['here', '压缩包所在文件夹'], ['custom', '浏览选择…']] as const).map(([v, label]) => (
-              <button key={v} type="button" className={destMode === v ? 'on' : ''} onClick={() => {
-                if (v === 'same') setDest(sameFolder);
-                else if (v === 'here') setDest(pkgDir);
-                else void (async () => {
-                  const r = await window.tz.pickFolder();
-                  if (r.ok && r.data) setDest(entries.length === 1 ? r.data : `${r.data}\\${stem}`);
-                })();
-              }}>{label}</button>
+      <div className="flex flex-col gap-3.5">
+        {/* 目标路径一体组块:上方快捷落点胶囊 + 下方路径输入与纯图标选择 */}
+        <div className="flex flex-col gap-2 rounded-[11px] bg-muted/65 p-2.5">
+          <div className="inline-flex self-start rounded-[8px] bg-background p-[3px] ring-1 ring-border/70">
+            {([
+              ['same', '同名文件夹'],
+              ['here', '当前目录'],
+              ['custom', '自定义…'],
+            ] as const).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => {
+                  if (v === 'same') setDest(sameFolder);
+                  else if (v === 'here') setDest(pkgDir);
+                  else void pickCustomDir();
+                }}
+                className={cn(
+                  'h-[26px] rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
+                  destMode === v ? 'bg-primary font-semibold text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {label}
+              </button>
             ))}
           </div>
-        </div>
-        <div className="field">
-          <label>目标文件夹</label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input className="input" value={dest} onChange={(e) => setDest(e.target.value)} />
-            <button type="button" className="tbtn" onClick={async () => {
-              const r = await window.tz.pickFolder();
-              if (r.ok && r.data) {
-                const sub = entries.length === 1 ? '' : basename(archive).replace(/(\.tar)?\.[^.]+$/i, '');
-                setDest(sub ? `${r.data}\\${sub}` : r.data);
-              }
-            }}>浏览…</button>
+
+          <div className="flex items-center gap-2 rounded-[8px] bg-background py-1 pl-2.5 pr-1 ring-1 ring-border focus-within:ring-2 focus-within:ring-primary/45">
+            <IconFolder className="size-3.5 shrink-0 text-muted-foreground" />
+            <input
+              value={dest}
+              onChange={(e) => setDest(e.target.value)}
+              aria-label="目标文件夹"
+              className="h-[26px] min-w-0 flex-1 border-0 bg-transparent font-mono text-[12px] text-foreground outline-none"
+            />
+            <button
+              type="button"
+              title="选择目标文件夹"
+              aria-label="选择文件夹"
+              onClick={() => void pickCustomDir()}
+              className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <IconOpen className="size-3.5" />
+            </button>
           </div>
         </div>
-        <div className="field">
-          <label>重名处理</label>
-          <div className="seg">
-            {([['ask', '询问'], ['overwrite', '覆盖'], ['skip', '跳过'], ['rename', '重命名']] as const).map(([v, label]) => (
-              <button key={v} type="button" className={overwrite === v ? 'on' : ''} onClick={() => setOverwrite(v)}>{label}</button>
-            ))}
-          </div>
-        </div>
+
+        {/* 部分解压条目芯片(点击可改名) */}
         {entries.length > 0 && (
-          <div className="chips">
-            {entries.map((e) => editing === e ? (
-              <span className="chip editing" key={e}>
-                <input
-                  className="chip-input"
-                  autoFocus
-                  value={editVal}
-                  onFocus={(ev) => selectStem(ev.currentTarget, e)}
-                  onChange={(ev) => setEditVal(ev.target.value)}
-                  onKeyDown={(ev) => {
-                    if (ev.nativeEvent.isComposing) return; /* 中文输入法合成中不提交/不取消 */
-                    if (ev.key === 'Enter') { ev.preventDefault(); commitRename(e); }
-                    else if (ev.key === 'Escape') { escRef.current = true; (ev.currentTarget as HTMLInputElement).blur(); }
-                  }}
-                  onBlur={() => { if (escRef.current) { escRef.current = false; setEditing(null); } else commitRename(e); }}
-                />
-              </span>
-            ) : (
-              <span key={e}
-                className={`chip clickable ${renames[e] ? 'renamed' : ''}`}
-                title={renames[e] ? `${e}\n将解压为「${renames[e]}」,点击可再次修改` : `${e}\n点击可修改解压后的名字`}
-                onClick={() => { setEditing(e); setEditVal(basename(e)); }}>
-                <span>{renames[e] ?? basename(e)}</span>
-                {renames[e] && <em className="chip-mark">✎</em>}
-              </span>
+          <div className="flex max-h-[84px] flex-wrap items-center gap-1.5 overflow-auto rounded-[11px] bg-muted/65 px-3 py-2">
+            {entries.map((e) => (
+              editing === e ? (
+                <span className="chip editing" key={e}>
+                  <input
+                    className="chip-input"
+                    autoFocus
+                    value={editVal}
+                    onFocus={(ev) => selectStem(ev.currentTarget, e)}
+                    onChange={(ev) => setEditVal(ev.target.value)}
+                    onKeyDown={(ev) => {
+                      if (ev.nativeEvent.isComposing) return;
+                      if (ev.key === 'Enter') { ev.preventDefault(); commitRename(e); }
+                      else if (ev.key === 'Escape') { escRef.current = true; (ev.currentTarget as HTMLInputElement).blur(); }
+                    }}
+                    onBlur={() => { if (escRef.current) { escRef.current = false; setEditing(null); } else commitRename(e); }}
+                  />
+                </span>
+              ) : (
+                <span
+                  key={e}
+                  title="点击修改解压后的文件名"
+                  onClick={() => { setEditing(e); setEditVal(renames[e] ?? basename(e)); }}
+                  className={cn(
+                    'inline-flex h-[27px] max-w-[220px] cursor-pointer items-center gap-1.5 rounded-full bg-background px-2.5 text-[12px] font-medium shadow-2xs ring-1 ring-border/60 transition-colors hover:ring-primary/45',
+                    renames[e] ? 'text-primary-text' : 'text-foreground',
+                  )}
+                >
+                  <FileGlyph name={basename(e)} isDir={/\/+\s*$/.test(e)} size={13} />
+                  <span className="truncate">{renames[e] ?? basename(e)}</span>
+                  {renames[e] && <em className="not-italic opacity-75">✎</em>}
+                </span>
+              )
             ))}
           </div>
         )}
+
+        {/* 预检发现同名冲突时的一键决策条 */}
         {conflicts && (
-          <div className="field">
-            <label>目标已存在 {conflicts.length} 个同名文件,请选择处理方式</label>
-            <div className="seg">
-              {([['overwrite', '覆盖'], ['skip', '跳过已有'], ['rename', '自动重命名']] as const).map(([v, label]) => (
-                <button key={v} type="button" onClick={() => { setConflicts(null); void start(api.lastPassword(archive), v); }}>{label}</button>
+          <div className="flex items-center justify-between gap-2 rounded-[10px] bg-[var(--warn-soft)] px-3 py-2 text-[12px] text-[color:var(--warn-ink)]">
+            <span className="font-medium">发现 {conflicts.length} 个同名文件</span>
+            <div className="flex items-center gap-1.5">
+              {([
+                ['skip', '跳过'],
+                ['rename', '保留两者'],
+                ['overwrite', '覆盖'],
+              ] as const).map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => { setConflicts(null); void start(undefined, v); }}
+                  className={cn(
+                    'h-7 rounded-md px-2.5 text-[12px] font-semibold transition-colors',
+                    v === 'overwrite'
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-background text-foreground ring-1 ring-border/70 hover:bg-accent',
+                  )}
+                >
+                  {label}
+                </button>
               ))}
             </div>
           </div>
         )}
-        <div className="foot">
-          <button type="button" className="tbtn" onClick={close} disabled={busy}>取消</button>
-          <button type="button" className="tbtn primary" disabled={busy || !dest} onClick={() => void start(api.lastPassword(archive) ?? undefined)}>
-            {busy ? '解压中…' : '解压'}
-          </button>
+
+        {/* 底栏:左侧同名策略分段 + 解压后移入回收站纯图标开关 + 右侧动作 */}
+        <div className="mt-0.5 flex items-center justify-between gap-2 border-t border-border/70 pt-3.5">
+          <div className="flex items-center gap-1.5">
+            <div className="inline-flex rounded-[8px] bg-muted/75 p-[3px]" title="遇到同名文件时">
+              {([
+                ['ask', '询问'],
+                ['overwrite', '覆盖'],
+                ['skip', '跳过'],
+                ['rename', '重命名'],
+              ] as const).map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setOverwrite(v)}
+                  className={cn(
+                    'h-[26px] rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
+                    overwrite === v ? 'bg-background font-semibold text-foreground shadow-2xs' : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {!entries.length && (
+              <button
+                type="button"
+                aria-pressed={trashAfter}
+                aria-label="解压后移入回收站"
+                title={trashAfter ? '已开启：解压成功后将原压缩包移入回收站' : '解压成功后将原压缩包移入回收站'}
+                onClick={() => setTrashAfter((v) => !v)}
+                className={cn(
+                  'inline-flex h-8 min-w-8 items-center justify-center gap-1 rounded-[8px] px-2 text-[12px] font-medium transition-colors',
+                  trashAfter ? 'bg-destructive/12 text-[color:var(--danger-ink)] ring-1 ring-destructive/30' : 'bg-muted/75 text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <IconDelete className="size-3.5" />
+                <span className="btn-lbl">删原包</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button type="button" className="tbtn" onClick={close} disabled={busy}>取消</button>
+            <button
+              type="button"
+              className="tbtn primary"
+              disabled={busy || !dest}
+              onClick={() => void start()}
+            >
+              {busy ? '解压中…' : `解压${totalBytes != null && !entries.length ? ` (${fmtBytes(totalBytes)})` : ''}`}
+            </button>
+          </div>
         </div>
       </div>
     </Modal>

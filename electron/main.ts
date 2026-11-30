@@ -3,28 +3,32 @@
  *
  * 窗口走 frameless + 自绘标题栏;主题色由渲染层通知,同步到原生背景。
  */
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, nativeImage, shell, Menu } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, nativeImage, screen, shell, Menu } from 'electron';
 import { exec } from 'node:child_process';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import type {
-  AppAbout, ArchiveFile, CompressJob, ConflictChoice, ConflictRequest, ExtractJob, ExtractStart, FolderEntry, IpcResult, LaunchPayload,
-  ProgressEvent, ScanProgress, Settings, UpdateCheck,
+  AppAbout, ArchiveFile, ArchiveFormat, ArchiveInfo, CompatWarning, CompressJob, ConflictChoice, ConflictRequest, DirectEditEvent, EngineInfo, EntryEdit, ExtractJob, ExtractStart, FileHashResult, FolderEntry, IpcResult, LaunchPayload, MiniPayload,
+  PreviewPayload, ProgressEvent, ScanProgress, Settings, ShelfItem, ShellState, TxnRecoveryInfo, UpdateCheck,
 } from '../shared/types';
 import { ERR, isArchiveExt, tokenToFormat } from '../shared/types';
 import {
-  EngineError, cancelTask, configureGuard, configureTxnJournal, defaultOutputFor, detectEngine, extractConflicts, extractSingleToTemp,
-  inferFormat, isArchivePath, listArchive, materializeInner, pauseTask, preflightCompress, assertZipPw, previewEntry, quickExtractDest, recoverStaleTransactions,
+  EngineError, cancelTask, checkCompatIssues, computeEntryHash, computeFileHash, configureGuard, configureTxnJournal, defaultOutputFor, detectEngine, extractConflicts, extractSingleToTemp,
+  inferFormat, isArchivePath, listArchive, materializeInner, pauseTask, preflightCompress, assertZipPw, previewEntry, quickExtractDest, recoverStaleTransactions, replaceEntryInArchive,
   smartExtractDest, fullEngineInfo, sweepStaleTxnTmp,
-  runCompress, runDelete, runExtract, runTest, totalSize,
+  runCompress, runConvert, runDelete, runEdit, runExtract, runTest, totalSize,
 } from './engine';
 import {
   backfillTaskPaths, clearTaskHistory, configureTaskHistory, flushTaskHistory, getTaskHistory, loadTaskHistory, observeTaskEvent, removeTaskHistory,
 } from './history';
 import { installShell, associationStatus, clearAssociation, registerDefaultAppCapabilities, setAssociation, shellStatus, uninstallShell } from './shell';
 import { checkForUpdate, initUpdater, installUpdate, scheduleStartupCheck } from './updater';
+import {
+  initPasswordBook, listEntries as pwList, findPassword as pwFind,
+  putEntry as pwPut, removeEntry as pwRemove, clearEntries as pwClear,
+} from './passwordbook';
 
 /* ------------------------------------------------------------------ */
 /* 常量与状态                                                          */
@@ -59,7 +63,8 @@ const DEFAULTS: Settings = {
     open: true, smartExtract: true, extractTo: true, extractHere: true, extractDialog: true, openWith: true,
     compress7z: true, compressZip: true, compressTarGz: true, compressDialog: true,
   },
-  dblClickAction: 'open',
+  dblClickAction: 'mini',
+  hoverPreviewDelay: 600,
   rememberPassword: false,
   taskWindowAutoClose: true,
   recentArchives: [],
@@ -73,7 +78,9 @@ const DEFAULTS: Settings = {
   treeWidth: 160,
   browseDetails: true,
   toolbarLabels: false,
+  uiStyle: 'soft',
   browseTreeRail: false,
+  browseViewMode: 'list',
   listColumnWidths: {},
   hiddenColumns: [],
   guard: {}, // 缺省=引擎侧 DEFAULT_GUARD 安全默认值;用户覆盖只存差量
@@ -104,6 +111,14 @@ const store = {
           ...DEFAULTS, ...raw,
           contextMenu: { ...DEFAULTS.contextMenu, ...(raw.contextMenu ?? {}) },
         } as Settings;
+        /* 迁移:旧版本默认 dblClickAction=open;新增 Mini 后默认改为 mini。
+           仅对「从未显式选过、仍是历史 open 且无迁移标记」的配置迁移一次;
+           用户之后主动选 open/extractDialog/quickExtract 都带标记,不再被改。 */
+        if (!settingsCache.dblClickMiniMigrated && raw.dblClickAction === 'open') {
+          settingsCache.dblClickAction = 'mini';
+          settingsCache.dblClickMiniMigrated = true;
+          flushSettings();
+        }
       } catch {
         settingsCache = { ...DEFAULTS };
       }
@@ -198,8 +213,11 @@ function parseArgv(argv: string[]): LaunchPayload | null {
 /* ------------------------------------------------------------------ */
 
 function createWindow(showOnReady = true): BrowserWindow {
+  const work = screen.getPrimaryDisplay().workAreaSize;
+  /* 默认按“列表 + 预览面板”一起留宽,窗口稳定不随预览开关伸缩 */
+  const width = Math.min(1312, Math.max(960, work.width - 64));
   const w = new BrowserWindow({
-    width: 1080,
+    width,
     height: 700,
     minWidth: 860,
     minHeight: 560,
@@ -224,6 +242,11 @@ function createWindow(showOnReady = true): BrowserWindow {
     w.show();
     mainShown = true;
   });
+  /* 主窗移动/缩放时,右侧抽屉贴住右缘并保持同高;最小化时一起收起 */
+  w.on('resize', syncPreviewBounds);
+  w.on('move', syncPreviewBounds);
+  w.on('minimize', () => { if (previewWin && !previewWin.isDestroyed()) previewWin.hide(); });
+  w.on('restore', () => { if (previewWin && !previewWin.isDestroyed()) previewWin.showInactive(); });
   if (DEV_URL) {
     w.loadURL(DEV_URL);
     w.webContents.openDevTools({ mode: 'detach' });
@@ -283,24 +306,65 @@ function broadcast(channel: string, data: unknown): void {
   }
 }
 
-function send(ev: ProgressEvent): void {
+function send(ev: ProgressEvent, presetPaths?: TaskPaths): void {
+  if (presetPaths && !taskPaths.has(ev.taskId)) {
+    taskPaths.set(ev.taskId, presetPaths);
+  }
+  const tp = presetPaths ?? taskPaths.get(ev.taskId);
+  const fullTarget = tp?.archive || tp?.output || tp?.dest;
+  const fullLabel = ev.label || (fullTarget ? path.basename(fullTarget) : undefined);
   /* 快照维护:任务窗口打开瞬间靠它回放已在跑的任务;终态 6s 后清理
-   * taskFeed/feedPending 一律存剔除 log 的副本:log 是引擎原始输出行,属跨进程边界
-   * 不该传递的中间数据(密码不回显是实测事实,不是依赖) */
-  const stripped: ProgressEvent = ev.log === undefined ? ev : { ...ev, log: undefined };
-  /* 任务历史持久化(3.4):从事件流定格记录——只取 kind/status/percent/code 与路径登记表,
-   * message/log 永不入库;路径晚到由 tz:task-path-set 在终态时补最新 */
-  observeTaskEvent(stripped, taskPaths.get(ev.taskId));
+   * taskFeed/feedPending 一律存剔除 log 的副本,并首帧注入完整 label 与 targetPath 杜绝竞态丢名 */
+  const stripped: ProgressEvent = {
+    ...ev,
+    log: undefined,
+    ...(fullLabel ? { label: fullLabel } : {}),
+    ...(fullTarget ? { targetPath: fullTarget } : {}),
+  };
+  observeTaskEvent(stripped, tp);
   taskFeed.set(ev.taskId, stripped);
   if (ev.status !== 'running') setTimeout(() => taskFeed.delete(ev.taskId), 6000);
   feedPending.set(ev.taskId, stripped);
   if (ev.status !== 'running') {
-    /* 终态:先清定时器并把合帧中的最新状态一并发出,不等下一拍 */
     if (feedTimer) { clearTimeout(feedTimer); feedTimer = null; }
     pushFeed();
     return;
   }
   if (!feedTimer) feedTimer = setTimeout(pushFeed, 100);
+}
+
+/** 构造绑定归档/输出路径的事件发射器,确保 emitStart 首帧就有完整文件名与路径 */
+const taskSender = (p: TaskPaths) => (ev: ProgressEvent) => send(ev, p);
+
+/* 包内直接编辑自动写回会话管理 */
+interface DirectEditSession {
+  id: string;
+  archive: string;
+  entry: string;
+  localFile: string;
+  tempDir: string;
+  password?: string;
+  lastSha: string;
+  watcher: fs.FSWatcher | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  saving: boolean;
+}
+const directEdits = new Map<string, DirectEditSession>();
+
+function closeDirectEdit(id: string): void {
+  const s = directEdits.get(id);
+  if (!s) return;
+  if (s.timer) clearTimeout(s.timer);
+  try { s.watcher?.close(); } catch { /* ignore */ }
+  directEdits.delete(id);
+  try { fs.rmSync(s.tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  broadcast('tz:direct-edit-event', {
+    id: s.id, archive: s.archive, entry: s.entry, status: 'closed',
+  } satisfies DirectEditEvent);
+}
+
+function closeAllDirectEdits(): void {
+  for (const id of [...directEdits.keys()]) closeDirectEdit(id);
 }
 
 /** 打开/唤回独立任务窗口(frameless 小窗,同 bundle 加 ?window=task 分流渲染) */
@@ -312,10 +376,10 @@ function openTaskWindow(): void {
     return;
   }
   taskWin = new BrowserWindow({
-    width: 760,
-    height: 520,
-    minWidth: 640,
-    minHeight: 460,
+    width: 520,
+    height: 268,
+    minWidth: 440,
+    minHeight: 236,
     show: false,
     frame: false,
     title: 'TongZip 任务',
@@ -346,10 +410,12 @@ function maybeQuitWhenHidden(): void {
   if (mainShown) return;
   if (taskWin && !taskWin.isDestroyed()) return;
   if (conflictWin && !conflictWin.isDestroyed()) return;
+  if (miniWin && !miniWin.isDestroyed()) return;
   setTimeout(() => {
     if (mainShown) return;
     if (taskWin && !taskWin.isDestroyed()) return;
     if (conflictWin && !conflictWin.isDestroyed()) return;
+    if (miniWin && !miniWin.isDestroyed()) return;
     flushSettings();
     flushTaskHistory();
     if (win && !win.isDestroyed()) win.destroy();
@@ -369,8 +435,8 @@ function openConflictWindow(req: ConflictRequest): void {
     return;
   }
   conflictWin = new BrowserWindow({
-    width: 500,
-    height: 560,
+    width: 520,
+    height: 320,
     show: false,
     frame: false,
     resizable: false,
@@ -398,6 +464,127 @@ function openConflictWindow(req: ConflictRequest): void {
   }
 }
 
+/** Mini 快速浏览窗口上下文:按 webContents.id 隔离,允许同时打开多个 Mini 各看各的包 */
+const miniContexts = new Map<number, MiniPayload>();
+let miniWin: BrowserWindow | null = null;
+
+/** Mini 紧凑浏览窗口(480×420 frameless,?window=mini 分流渲染)。
+ *  与任务/冲突窗一致走同 bundle;窗口尺寸可缩放但列表区自适应。 */
+function openMiniWindow(payload: MiniPayload): void {
+  const ctx: MiniPayload = { archive: payload.archive, prefix: payload.prefix ?? '' };
+  const w = new BrowserWindow({
+    width: 480,
+    height: 420,
+    minWidth: 400,
+    minHeight: 320,
+    show: false,
+    frame: false,
+    resizable: true,
+    title: 'TongZip Mini',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1b22' : '#ffffff',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+  miniWin = w;
+  /* 先取 id:closed 事件触发时 webContents 已销毁,再访问 w.webContents.id 会抛
+     "Object has been destroyed"(点「打开工作区」关 Mini 时实测主进程崩溃) */
+  const wcId = w.webContents.id;
+  miniContexts.set(wcId, ctx);
+  w.once('ready-to-show', () => { if (!w.isDestroyed()) w.show(); });
+  w.on('closed', () => {
+    miniContexts.delete(wcId);
+    if (miniWin === w) miniWin = null;
+    maybeQuitWhenHidden();
+  });
+  if (DEV_URL) {
+    void w.loadURL(`${DEV_URL}${DEV_URL.includes('?') ? '&' : '?'}window=mini`);
+  } else {
+    void w.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query: { window: 'mini' } });
+  }
+}
+
+/** 右侧预览抽屉:无边框、透明留白、贴主窗右缘全高滑出;不是独立标题栏窗口 */
+const PREVIEW_CARD_W = 296;
+const PREVIEW_PAD = 8;
+const previewContexts = new Map<number, PreviewPayload>();
+let previewWin: BrowserWindow | null = null;
+
+function previewBounds(parent: BrowserWindow): Electron.Rectangle {
+  const pb = parent.getBounds();
+  const area = screen.getDisplayMatching(pb).workArea;
+  const width = PREVIEW_CARD_W + PREVIEW_PAD * 2;
+  const height = Math.max(360, pb.height);
+  let x = pb.x + pb.width;
+  if (x + width > area.x + area.width) x = area.x + area.width - width;
+  const y = Math.min(Math.max(pb.y, area.y), area.y + area.height - height);
+  return { x: Math.round(x), y: Math.round(y), width, height };
+}
+
+function syncPreviewBounds(): void {
+  if (!previewWin || previewWin.isDestroyed() || !win || win.isDestroyed()) return;
+  previewWin.setBounds(previewBounds(win));
+}
+
+function openPreviewWindow(payload: PreviewPayload): boolean {
+  const parent = win && !win.isDestroyed() ? win : null;
+  if (!parent) return false;
+  const existing = previewWin && !previewWin.isDestroyed() ? previewWin : null;
+  if (existing) {
+    previewContexts.set(existing.webContents.id, payload);
+    existing.webContents.send('tz:preview-data', payload);
+    existing.setBounds(previewBounds(parent));
+    if (!existing.isVisible()) existing.showInactive();
+    return true;
+  }
+  const b = previewBounds(parent);
+  const w = new BrowserWindow({
+    ...b,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    parent,
+    title: 'TongZip 预览',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+  previewWin = w;
+  const wcId = w.webContents.id;
+  previewContexts.set(wcId, payload);
+  w.once('ready-to-show', () => { if (!w.isDestroyed()) w.showInactive(); });
+  w.on('closed', () => {
+    previewContexts.delete(wcId);
+    if (previewWin === w) previewWin = null;
+    if (win && !win.isDestroyed()) win.webContents.send('tz:preview-closed');
+  });
+  if (DEV_URL) {
+    void w.loadURL(`${DEV_URL}${DEV_URL.includes('?') ? '&' : '?'}window=preview`);
+  } else {
+    void w.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query: { window: 'preview' } });
+  }
+  return true;
+}
+
+function closePreviewWindow(): void {
+  if (previewWin && !previewWin.isDestroyed()) previewWin.close();
+}
+
 /** 菜单结构版本:新增菜单项/改了注册表结构(AppliesTo、直启命令)时 +1,
  *  启动发现落盘版本落后就重写一次注册表,让老用户升级后无需手动点「重新注册」 */
 const SHELL_MENU_VERSION = 8;
@@ -408,6 +595,12 @@ function isDirectPayload(p: LaunchPayload | null): boolean {
   if (!p) return false;
   if (p.kind === 'compress') return !!p.token;
   return p.paths.some((x) => DIRECT_ARCHIVE_FLAGS.has(x));
+}
+
+/** 是否为「普通打开压缩包」:archive 载荷且没有直启解压 flag、没有 view 覆盖。
+ *  这类载荷由 dblClickAction 决定去向;设为 mini 时主进程直接弹 Mini 窗,不亮主界面。 */
+function isPlainArchiveOpen(p: LaunchPayload | null): boolean {
+  return !!p && p.kind === 'archive' && !p.view && !isDirectPayload(p);
 }
 
 /** 显示主窗:只在需要用户决策时调用(密码、覆盖冲突、错误提示),直启流程默认保持隐藏 */
@@ -465,6 +658,11 @@ function deliverPayload(p: LaunchPayload | null): void {
     }
     pushToRenderer(p);
     return;
+  }
+  /* 普通打开压缩包且设为 Mini:主进程直接弹快速浏览小窗,不亮主界面、不推标签载荷 */
+  if (isPlainArchiveOpen(p) && store.get('dblClickAction') === 'mini') {
+    const archive = p.paths.find((x) => !x.startsWith('--'));
+    if (archive) { openMiniWindow({ archive }); return; }
   }
   showMainWindow();
   pushToRenderer(p);
@@ -598,29 +796,152 @@ function installIpc(): void {
   ipcMain.handle('tz:compress', wrap(async (job: CompressJob) => {
     if (!job.output) throw new EngineError(ERR.NO_OUTPUT, '缺少输出路径。');
     preflightCompress(job); // ISS-02:不支持格式/密码字符集在启动引擎前明确拒绝
-    const r = runCompress(job, send);
-    /* taskId 由引擎内部先生成后同步登记:runCompress 同步阶段即 tasks.set,invoke 返回时已可查 */
+    const tp: TaskPaths = { output: job.output.replace(/\\/g, '/') };
+    const r = await runCompress(job, taskSender(tp));
+    taskPaths.set(r.taskId, tp);
+    backfillTaskPaths(r.taskId, tp);
     return r;
   }));
   ipcMain.handle('tz:extract', wrap(async (job: ExtractJob): Promise<ExtractStart> => {
     assertZipPw(job.archive, job.password); // ISS-02
-    /* 询问模式预检:目标已有同名文件时不启动任务,返回冲突清单由渲染层让用户决策(否则等于静默覆盖) */
     if (job.overwrite === 'ask') {
       const conflicts = await extractConflicts(job);
       if (conflicts.length) return { conflicts };
     }
-    /* 解压完成不自动打开任何窗口(用户要求);需要时由任务窗「打开目标文件夹」
-       或应用内「在资源管理器中打开」手动走系统资源管理器 */
     openTaskWindow();
-    return runExtract(job, send);
+    const tp: TaskPaths = { archive: job.archive.replace(/\\/g, '/'), dest: job.dest.replace(/\\/g, '/') };
+    const r = await runExtract(job, taskSender(tp));
+    taskPaths.set(r.taskId, tp);
+    backfillTaskPaths(r.taskId, tp);
+    return r;
   }));
-  ipcMain.handle('tz:test', wrap((a: { archive: string; password?: string }) => {
+  ipcMain.handle('tz:test', wrap(async (a: { archive: string; password?: string }) => {
     assertZipPw(a.archive, a.password);
-    return runTest(a.archive, a.password, send);
+    const tp: TaskPaths = { archive: a.archive.replace(/\\/g, '/') };
+    const r = await runTest(a.archive, a.password, taskSender(tp));
+    taskPaths.set(r.taskId, tp);
+    backfillTaskPaths(r.taskId, tp);
+    return r;
   }));
-  ipcMain.handle('tz:delete-entries', wrap((a: { archive: string; entries: string[]; password?: string }) => {
+  ipcMain.handle('tz:delete-entries', wrap(async (a: { archive: string; entries: string[]; password?: string }) => {
     assertZipPw(a.archive, a.password);
-    return runDelete(a.archive, a.entries, send, a.password);
+    const tp: TaskPaths = { archive: a.archive.replace(/\\/g, '/') };
+    const r = await runDelete(a.archive, a.entries, taskSender(tp), a.password);
+    taskPaths.set(r.taskId, tp);
+    backfillTaskPaths(r.taskId, tp);
+    return r;
+  }));
+  /* 包内编辑一次性落盘:重命名/删除排进同一事务,只在成功时替换一次归档 */
+  ipcMain.handle('tz:edit-entries', wrap(async (a: { archive: string; edits: EntryEdit[]; password?: string }) => {
+    assertZipPw(a.archive, a.password);
+    const tp: TaskPaths = { archive: a.archive.replace(/\\/g, '/') };
+    const r = await runEdit(a.archive, a.edits, taskSender(tp), a.password);
+    taskPaths.set(r.taskId, tp);
+    backfillTaskPaths(r.taskId, tp);
+    return r;
+  }));
+  /* 一键格式转换(如 RAR/ZIP → 7Z/ZIP/TAR.GZ) */
+  ipcMain.handle('tz:convert-archive', wrap(async (a: { archive: string; output: string; format: ArchiveFormat; level?: number; password?: string }) => {
+    const tp: TaskPaths = { archive: a.archive.replace(/\\/g, '/'), output: a.output.replace(/\\/g, '/') };
+    openTaskWindow();
+    const r = await runConvert(a.archive, a.output, a.format, a.level ?? 5, a.password, taskSender(tp));
+    taskPaths.set(r.taskId, tp);
+    backfillTaskPaths(r.taskId, tp);
+    return r;
+  }));
+  /* 跨平台兼容性体检 */
+  ipcMain.handle('tz:check-compat', wrap((a: { sources: string[]; purpose: 'general' | 'windows' | 'macos' | 'linux' }): CompatWarning[] =>
+    checkCompatIssues(a.sources, a.purpose)));
+  /* 文件与压缩包条目哈希计算(SHA-256 / MD5 / CRC32) */
+  ipcMain.handle('tz:hash-file', wrap((filePath: string): Promise<FileHashResult> => computeFileHash(filePath)));
+  ipcMain.handle('tz:hash-entry', wrap((a: { archive: string; entry: string; password?: string }): Promise<FileHashResult> =>
+    computeEntryHash(a.archive, a.entry, a.password)));
+  /* 包内直接编辑自动写回 */
+  ipcMain.handle('tz:direct-edit-start', wrap(async (a: { archive: string; entry: string; password?: string }) => {
+    if (!/\.(zip|7z)$/i.test(a.archive)) {
+      throw new EngineError(ERR.BAD_PARAM, '仅单卷 ZIP / 7Z 支持直接编辑自动写回。');
+    }
+    const existing = [...directEdits.values()].find((s) => s.archive === a.archive && s.entry === a.entry);
+    if (existing) {
+      await shell.openPath(existing.localFile);
+      return { id: existing.id, localFile: existing.localFile };
+    }
+    const localFile = await extractSingleToTemp(a.archive, a.entry, a.password);
+    const tempDir = path.dirname(localFile);
+    const initHash = (await computeFileHash(localFile)).sha256;
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const session: DirectEditSession = {
+      id, archive: a.archive, entry: a.entry, localFile, tempDir,
+      password: a.password, lastSha: initHash, watcher: null, timer: null, saving: false,
+    };
+    const triggerWriteBack = async () => {
+      if (session.saving || !fs.existsSync(session.localFile)) return;
+      try {
+        const curSha = (await computeFileHash(session.localFile)).sha256;
+        if (curSha === session.lastSha) return;
+        session.saving = true;
+        broadcast('tz:direct-edit-event', { id, archive: a.archive, entry: a.entry, status: 'saving' } satisfies DirectEditEvent);
+        await replaceEntryInArchive(a.archive, a.entry, session.localFile, a.password);
+        session.lastSha = curSha;
+        broadcast('tz:direct-edit-event', { id, archive: a.archive, entry: a.entry, status: 'saved' } satisfies DirectEditEvent);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        broadcast('tz:direct-edit-event', { id, archive: a.archive, entry: a.entry, status: 'error', message: msg } satisfies DirectEditEvent);
+      } finally {
+        session.saving = false;
+      }
+    };
+    try {
+      session.watcher = fs.watch(tempDir, (_ev, filename) => {
+        if (filename && filename.toLowerCase() !== path.basename(localFile).toLowerCase()) return;
+        if (session.timer) clearTimeout(session.timer);
+        session.timer = setTimeout(() => { void triggerWriteBack(); }, 650);
+      });
+    } catch { /* 某些虚拟文件系统不支持 watch 时仅打开文件 */ }
+    directEdits.set(id, session);
+    const openErr = await shell.openPath(localFile);
+    if (openErr) {
+      closeDirectEdit(id);
+      throw new EngineError(ERR.OPEN_FAILED, openErr);
+    }
+    broadcast('tz:direct-edit-event', { id, archive: a.archive, entry: a.entry, status: 'watching' } satisfies DirectEditEvent);
+    return { id, localFile };
+  }));
+  ipcMain.handle('tz:direct-edit-stop', (_e, id: string) => { closeDirectEdit(id); return true; });
+  ipcMain.handle('tz:direct-edit-list', () => [...directEdits.values()].map((s) => ({ id: s.id, archive: s.archive, entry: s.entry })));
+  /* 文件盒(Shelf)物化:把磁盘文件 + 跨多个压缩包的条目统一准备为可压缩/可提取的本地路径 */
+  ipcMain.handle('tz:materialize-shelf', wrap(async (a: { items: ShelfItem[]; destDir?: string }): Promise<string[]> => {
+    const out: string[] = [];
+    const targetBase = a.destDir ? a.destDir : path.join(os.tmpdir(), 'TongZip', `shelf-${Date.now().toString(36)}`);
+    fs.mkdirSync(targetBase, { recursive: true });
+    const uniqueTarget = (name: string) => {
+      let cand = path.join(targetBase, name);
+      if (!fs.existsSync(cand)) return cand;
+      const ext = path.extname(name);
+      const stem = ext ? name.slice(0, -ext.length) : name;
+      let i = 2;
+      while (fs.existsSync(cand)) cand = path.join(targetBase, `${stem} (${i++})${ext}`);
+      return cand;
+    };
+    for (const it of a.items) {
+      if (it.kind === 'disk') {
+        if (!fs.existsSync(it.path)) continue;
+        if (a.destDir) {
+          const dst = uniqueTarget(path.basename(it.path));
+          fs.cpSync(it.path, dst, { recursive: true });
+          out.push(dst);
+        } else {
+          out.push(it.path);
+        }
+      } else if (it.kind === 'entry' && it.archive) {
+        const local = await extractSingleToTemp(it.archive, it.path, it.password);
+        const dst = uniqueTarget(path.basename(local));
+        fs.copyFileSync(local, dst);
+        try { fs.rmSync(path.dirname(local), { recursive: true, force: true }); } catch { /* ignore */ }
+        out.push(dst);
+      }
+    }
+    return out;
   }));
   /* 重命名磁盘上的压缩包文件:保留原扩展名,校验合法名与目标冲突,成功后返回新路径 */
   ipcMain.handle('tz:archive-rename', wrap(({ archive, newName }: { archive: string; newName: string }) => {
@@ -641,6 +962,32 @@ function installIpc(): void {
   ipcMain.handle('tz:preview-entry', wrap((a: { archive: string; entry: string; password?: string }) => {
     assertZipPw(a.archive, a.password);
     return previewEntry(a.archive, a.entry, a.password);
+  }));
+  /* 缩略图:图片取包内真实内容缩到小图;其他文件取系统关联图标。统一返回 data URL,失败返回 null。
+     用于 Mini 窗口文件列表「用预览图当图标」;临时文件用完即清理。 */
+  ipcMain.handle('tz:thumbnail', wrap(async (a: { archive: string; entry: string; password?: string }): Promise<string | null> => {
+    assertZipPw(a.archive, a.password);
+    const IMG = /\.(png|jpe?g|gif|webp|bmp|ico|tiff?|avif)$/i;
+    let local: string | null = null;
+    try {
+      local = await extractSingleToTemp(a.archive, a.entry, a.password);
+      const ext = path.extname(local).toLowerCase();
+      if (IMG.test(ext)) {
+        const buf = fs.readFileSync(local);
+        const img = nativeImage.createFromBuffer(buf);
+        if (!img.isEmpty()) {
+          const thumb = img.resize({ width: 40, height: 40, quality: 'good' });
+          return thumb.toDataURL();
+        }
+      }
+      /* 非图片(或图片解码失败):系统关联的文件类型图标 */
+      const icon = await app.getFileIcon(local, { size: 'small' });
+      return icon.isEmpty() ? null : icon.toDataURL();
+    } catch {
+      return null; // 缩略图是增强项,失败一律静默回落到矢量图标
+    } finally {
+      if (local) { try { fs.rmSync(path.dirname(local), { recursive: true, force: true }); } catch { /* 尽力清理 */ } }
+    }
   }));
   ipcMain.handle('tz:total-size', wrap((paths: string[]) => totalSize(paths)));
   ipcMain.handle('tz:extract-single', wrap((a: { archive: string; entry: string; password?: string }) => {
@@ -720,6 +1067,13 @@ function installIpc(): void {
     return store.raw;
   });
 
+  /* 加密密码本(Flow/密码本复刻) */
+  ipcMain.handle('tz:pwbook-list', wrap(() => pwList()));
+  ipcMain.handle('tz:pwbook-find', wrap((archive: string) => pwFind(archive) ?? null));
+  ipcMain.handle('tz:pwbook-put', wrap((a: { key: string; label: string; password: string }) => { pwPut(a.key, a.label, a.password); return true; }));
+  ipcMain.handle('tz:pwbook-remove', wrap((key: string) => { pwRemove(key); return true; }));
+  ipcMain.handle('tz:pwbook-clear', wrap(() => { pwClear(); return true; }));
+
   ipcMain.handle('tz:shell-status', async () => ok({ installed: await shellStatus() }));
   ipcMain.handle('tz:shell-install', wrap(async () => {
     await installShell(store.raw.contextMenu);
@@ -782,8 +1136,30 @@ function installIpc(): void {
     w.setAlwaysOnTop(!w.isAlwaysOnTop(), 'floating');
     return w.isAlwaysOnTop();
   });
+  ipcMain.handle('tz:win-pin-status', (e) => !!BrowserWindow.fromWebContents(e.sender)?.isAlwaysOnTop());
   /* 直启流程(右键直接压缩/解压)默认不亮主窗;遇到密码、覆盖冲突、错误提示时由渲染层喊它出来 */
   ipcMain.handle('tz:win-show-main', () => { showMainWindow(); return true; });
+  /* Mini 快速浏览窗口:主窗发起打开 + 小窗按自身 webContents 读取上下文 */
+  ipcMain.handle('tz:mini-window-open', (_e, payload: MiniPayload) => {
+    if (!payload?.archive) return false;
+    openMiniWindow(payload);
+    return true;
+  });
+  ipcMain.handle('tz:mini-context', (e) => miniContexts.get(e.sender.id) ?? null);
+  /* 右侧预览抽屉:同一时间只保留一个;重复 open 视为更新内容 */
+  ipcMain.handle('tz:preview-open', (_e, payload: PreviewPayload) => {
+    if (!payload?.archive) return false;
+    return openPreviewWindow(payload);
+  });
+  ipcMain.handle('tz:preview-close', () => { closePreviewWindow(); return true; });
+  ipcMain.handle('tz:preview-context', (e) => previewContexts.get(e.sender.id) ?? null);
+  /* Mini「打开工作区」:亮主窗并以浏览标签打开指定包(带 workspace 标记,忽略双击动作设置) */
+  ipcMain.handle('tz:mini-open-workspace', (_e, archive: string) => {
+    if (!archive) return false;
+    showMainWindow();
+    pushToRenderer({ kind: 'archive', paths: [archive], view: 'workspace' });
+    return true;
+  });
   /* 任务窗口:打开/唤回 + 进行中任务快照(晚开的窗口回放)+ 路径登记(打开位置) */
   ipcMain.handle('tz:task-window-open', () => { openTaskWindow(); return true; });
   /* 解压冲突:独立小窗(不亮主界面);用户选完由主进程直接起任务,不回到主界面 */
@@ -802,8 +1178,8 @@ function installIpc(): void {
     const job: ExtractJob = { archive: req.archive, dest: req.dest, entries: req.entries, overwrite: choice, password: req.password };
     try {
       openTaskWindow();
-      const r = await runExtract(job, send);
-      const paths: TaskPaths = { archive: req.archive, dest: req.dest.replace(/\\/g, '/') };
+      const paths: TaskPaths = { archive: req.archive.replace(/\\/g, '/'), dest: req.dest.replace(/\\/g, '/') };
+      const r = await runExtract(job, taskSender(paths));
       taskPaths.set(r.taskId, paths);
       backfillTaskPaths(r.taskId, paths);
     } finally {
@@ -928,13 +1304,17 @@ if (isWin && process.argv.includes('--uninstall-shell')) {
      * 历史侧只把 running 映射为 interrupted 并按 restored 清单标记 txnRolledBack */
     configureTaskHistory(path.join(app.getPath('userData'), 'tongzip-history.json'));
     loadTaskHistory(new Set(txnRecovery.restored));
+    /* 加密密码本:复刻 ArcZip PasswordBook,密钥机器绑定、落 userData 独立文件 */
+    initPasswordBook(app.getPath('userData'));
     const theme = store.get('theme') as Settings['theme'];
     nativeTheme.themeSource = theme === 'auto' ? 'system' : theme;
     installIpc();
-    /* 先解析启动载荷:右键直接压缩/解压时主窗不显示,只弹任务窗 */
+    /* 先解析启动载荷:右键直接压缩/解压时主窗不显示,只弹任务窗;
+       「双击打开」设为 Mini 时同样不亮主窗,只弹快速浏览小窗 */
     const initial = parseArgv(process.argv);
     const direct = isDirectPayload(initial);
-    win = createWindow(!direct);
+    const miniOpen = isPlainArchiveOpen(initial) && store.get('dblClickAction') === 'mini';
+    win = createWindow(!direct && !miniOpen);
     /* 自动更新：事件经 tz:update-event 推给渲染层；打包态启动 15s 后静默检查一次 */
     initUpdater(() => win);
     scheduleStartupCheck();
@@ -954,11 +1334,11 @@ if (isWin && process.argv.includes('--uninstall-shell')) {
         .then(() => store.set('shellMenuVersion', SHELL_MENU_VERSION))
         .catch(() => undefined);
     }
-    /* 直启:先把引擎备好再交付载荷,避免用户右键瞬间被执行链路判成「引擎未就绪」 */
-    if (direct) await detectEngine(store.get('enginePath') as string | null).catch(() => undefined);
+    /* 直启/Mini 打开:先把引擎备好再交付载荷,避免开窗瞬间被执行链路判成「引擎未就绪」 */
+    if (direct || miniOpen) await detectEngine(store.get('enginePath') as string | null).catch(() => undefined);
     deliverPayload(initial);
     // 引擎预热(失败不阻塞 UI,渲染层会引导用户处理)
-    if (!direct) void detectEngine(store.get('enginePath') as string | null).catch(() => undefined);
+    if (!direct && !miniOpen) void detectEngine(store.get('enginePath') as string | null).catch(() => undefined);
     // 临时目录回收放在首帧之后,不拖慢启动
     setTimeout(() => {
       gcTempDir();
@@ -980,6 +1360,6 @@ if (isWin && process.argv.includes('--uninstall-shell')) {
     if (!isWin || process.platform !== 'darwin') app.quit();
   });
 
-  /* 退出去掉去抖窗口期,确保最后一笔设置与任务历史落盘 */
-  app.on('will-quit', () => { flushSettings(); flushTaskHistory(); });
+  /* 退出去掉去抖窗口期,确保最后一笔设置与任务历史落盘,并释放所有包内直编监听 */
+  app.on('will-quit', () => { closeAllDirectEdits(); flushSettings(); flushTaskHistory(); });
 }

@@ -1,11 +1,11 @@
 /** TongZip 图标集 — lucide-react 再导出(保留旧导出名,统一 16px/stroke 1.75 视觉重量)
  *  尺寸策略:lucide 自带 width/height 属性,旧 app.css `.xxx svg{width:..}` 仍可覆盖,迁移期两栈都不破 */
 import {
-  AppWindow, Archive, Bell, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, Code, Copy,
-  Disc3, Eye, EyeOff, ExternalLink, File, FileAudio, FileVideo, FileSpreadsheet, FileText, FileType, Folder, FolderDown, FolderOpen, FolderSearch, FolderTree, FolderUp,
-  Home, Image, Link, ListChecks, Lock, Minus, Monitor, Moon, MoreHorizontal, MousePointer2, OctagonX, PanelLeft, PanelRight,
-  Pause, Pencil, Pin, PinOff, Play, Plus, Presentation, RefreshCw, Search, Settings, Shrink, SlidersHorizontal, Square, Sun,
-  Trash2, TriangleAlert, LoaderCircle, Upload, X,
+  AppWindow, Archive, ArrowLeftRight, Bell, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, Code, Columns3, Copy,
+  Disc3, Eye, EyeOff, ExternalLink, File, FileAudio, FilePenLine, FileVideo, FileSpreadsheet, FileText, FileType, Folder, FolderDown, FolderOpen, FolderSearch, FolderTree, FolderUp,
+  Globe, Grid2X2, Hash, Home, Image, Inbox, KeyRound, Link, List, ListChecks, Lock, LockOpen, Minus, Monitor, Moon, MoreHorizontal, MousePointer2, OctagonX, PanelLeft, PanelRight,
+  Pause, Pencil, Pin, PinOff, PictureInPicture2, Play, Plus, Presentation, RefreshCw, Scissors, Search, Settings, ShieldCheck, Shrink, SlidersHorizontal, Sparkles, Square, Sun,
+  Trash2, TriangleAlert, LoaderCircle, Upload, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
 import type { SVGProps } from 'react';
@@ -64,6 +64,11 @@ export const IconPanel = mk(PanelRight);
 export const IconSidebar = mk(PanelLeft);
 /** 目录树切换 */
 export const IconTree = mk(FolderTree);
+
+/* 视图模式:图标 / 列表 / 分栏 */
+export const IconViewGrid = mk(Grid2X2);
+export const IconViewList = mk(List);
+export const IconViewColumns = mk(Columns3);
 /** 解压(落folder+下箭头) */
 export const IconExtract = mk(FolderDown);
 export const IconAdd = mk(Plus);
@@ -144,3 +149,27 @@ export const IconPin = mk(Pin);
 export const IconPinOff = mk(PinOff);
 /** 刷新目录 */
 export const IconRefresh = mk(RefreshCw);
+/** Mini 快速浏览小窗(画中画) */
+export const IconMini = mk(PictureInPicture2);
+/** 一键解压(闪电,即时执行) */
+export const IconZap = mk(Zap);
+/** 完整性校验与安全防护盾牌 */
+export const IconShield = mk(ShieldCheck);
+/** 密码本钥匙 */
+export const IconKey = mk(KeyRound);
+/** 已解锁 */
+export const IconUnlock = mk(LockOpen);
+/** 分卷切分 */
+export const IconCut = mk(Scissors);
+/** 文件盒(Shelf) */
+export const IconTray = mk(Inbox);
+/** Flow 情境操作 */
+export const IconSparkles = mk(Sparkles);
+/** 文件哈希校验 */
+export const IconHash = mk(Hash);
+/** 归档格式转换 */
+export const IconConvert = mk(ArrowLeftRight);
+/** 包内直接编辑自动写回 */
+export const IconEditLive = mk(FilePenLine);
+/** 跨平台发送用途 */
+export const IconGlobe = mk(Globe);

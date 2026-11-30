@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.electron.json && tsc -p tsconfig.json",
     "build": "vite build",
     "start": "electron dist-electron/main.js",
+    "smoke:e2e": "node scripts/e2e-smoke.cjs",
     "dist": "node scripts/build-installer.cjs",
     "selftest": "esbuild scripts/selftest.ts --bundle --platform=node --target=node20 --outfile=.tmp/selftest.cjs --log-level=error && node .tmp/selftest.cjs",
     "crash": "esbuild scripts/crash-test.ts --bundle --platform=node --target=node20 --outfile=.tmp/crash-test.cjs --log-level=error && node .tmp/crash-test.cjs",

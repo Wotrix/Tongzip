@@ -1,10 +1,9 @@
 /**
- * 多标签栏 — 浏览器风格胶囊标签(用户参考图):全圆角药丸 + 左图标 + 内联关闭钮,
- * 活动标签浅强调色底;搜索框只保留页内一份(压缩包/文件夹各自上下文),尾部「+」。
- * 溢出横向滚动;中键可关闭。
+ * 顶栏一体式多标签栏 — 直接嵌入 42px 窗口标题栏底部边缘,
+ * 激活标签与下方纯白工作区无缝贯通,消除传统双层顶栏的高度浪费。
  */
 import { useState } from 'react';
-import { IconAdd, IconArchive, IconClose, IconFolder, IconSearch } from './icons';
+import { IconAdd, IconArchive, IconClose, IconFolder } from './icons';
 import { basename } from '../lib/format';
 import { ContextMenu } from './ui';
 import { cn } from '@/lib/utils';
@@ -17,50 +16,69 @@ export default function TabBar({ tabs, activeId, onSelect, onClose, onNew, onNew
   onSelect(id: string): void;
   onClose(id: string): void;
   onNew(): void;
-  /** 新标签浏览磁盘文件夹 */
   onNewFolder?(): void;
 }) {
   const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
   return (
-    <div className="flex h-[44px] shrink-0 items-center gap-2 bg-background px-3 pt-1">
-      <div className="flex h-full min-w-0 items-center gap-[6px] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="app-nodrag flex h-full min-w-0 items-end gap-1 pt-1.5">
+      <div className="flex h-full min-w-0 items-end gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {tabs.map((t) => {
           const on = t.id === activeId;
           return (
-            <div key={t.id}
+            <div
+              key={t.id}
               className={cn(
-                'group/tab relative flex h-7 w-[150px] min-w-[92px] shrink-0 cursor-pointer items-center gap-1.5 select-none rounded-full border border-border/70 pl-2.5 pr-1.5 text-xs',
-                'transition-colors duration-150',
-                'bg-secondary/60 text-muted-foreground hover:bg-secondary-foreground/[.09] hover:text-foreground active:bg-secondary-foreground/[.14]',
-                /* 活动标签:浅强调色胶囊+明确描边,与未激活标签拉开层级 */
-                on && 'border-primary/35 bg-primary/[.10] font-medium text-foreground shadow-sm hover:bg-primary/[.12] active:bg-primary/[.16]',
+                'group/tab relative flex h-[34px] max-w-[200px] min-w-[104px] shrink-0 cursor-pointer items-center gap-2 select-none rounded-t-[9px] pl-3 pr-1.5 text-[12.5px] transition-colors duration-120',
+                on
+                  ? 'bg-background font-semibold text-foreground shadow-[0_-1px_0_var(--border)]'
+                  : 'text-muted-foreground hover:bg-background/55 hover:text-foreground',
               )}
               title={t.archive || t.dir}
               onClick={() => onSelect(t.id)}
-              onAuxClick={(e) => { if (e.button === 1) onClose(t.id); }}>
+              onAuxClick={(e) => { if (e.button === 1) onClose(t.id); }}
+            >
               {t.dir
-                ? <IconFolder className={cn('size-[13px] shrink-0', on ? 'text-primary' : 'text-muted-foreground')} />
-                : <IconSearch className="size-[13px] shrink-0 opacity-70" />}
-              <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">{basename(t.archive || t.dir || '')}</span>
-              <button className="grid size-[17px] shrink-0 place-items-center rounded-full text-current opacity-0 transition-opacity duration-100 hover:bg-foreground/10 active:bg-foreground/20 focus-visible:opacity-100 group-hover/tab:opacity-100" title="关闭标签 (Ctrl+W)"
-                onClick={(e) => { e.stopPropagation(); onClose(t.id); }}>
+                ? <IconFolder className={cn('size-[14px] shrink-0', on ? 'text-[color:var(--fx-folder)]' : 'text-muted-foreground')} />
+                : <IconArchive className={cn('size-[14px] shrink-0', on ? 'text-primary-text' : 'text-muted-foreground')} />}
+              <span className="min-w-0 flex-1 truncate">{basename(t.archive || t.dir || '')}</span>
+              <button
+                type="button"
+                aria-label="关闭标签"
+                title="关闭标签 (Ctrl+W)"
+                onClick={(e) => { e.stopPropagation(); onClose(t.id); }}
+                className={cn(
+                  'grid size-[18px] shrink-0 place-items-center rounded-md text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground',
+                  on ? 'opacity-80 hover:opacity-100' : 'opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100',
+                )}
+              >
                 <IconClose className="size-[11px]" />
               </button>
             </div>
           );
         })}
       </div>
-      <button className="ml-auto grid size-[26px] shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground active:bg-secondary-foreground/[.14]" title="新建标签 (Ctrl+T)" onClick={(e) => {
-        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        setAddMenu({ x: r.left, y: r.bottom + 4 });
-      }}>
+      <button
+        type="button"
+        aria-label="新建标签"
+        title="新建标签 (Ctrl+T)"
+        onClick={(e) => {
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          setAddMenu({ x: r.left, y: r.bottom + 4 });
+        }}
+        className="mb-[3px] grid size-[28px] shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      >
         <IconAdd className="size-[14px]" />
       </button>
       {addMenu && (
-        <ContextMenu x={addMenu.x} y={addMenu.y} onClose={() => setAddMenu(null)} items={[
-          { label: '打开压缩包…', icon: <IconArchive />, onClick: onNew },
-          ...(onNewFolder ? [{ label: '打开文件夹…', icon: <IconFolder />, onClick: onNewFolder }] : []),
-        ]} />
+        <ContextMenu
+          x={addMenu.x}
+          y={addMenu.y}
+          onClose={() => setAddMenu(null)}
+          items={[
+            { label: '打开压缩包…', icon: <IconArchive />, onClick: onNew },
+            ...(onNewFolder ? [{ label: '打开文件夹…', icon: <IconFolder />, onClick: onNewFolder }] : []),
+          ]}
+        />
       )}
     </div>
   );

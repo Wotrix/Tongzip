@@ -181,23 +181,25 @@ export function observeTaskEvent(ev: ProgressEvent, paths?: ObservePaths): void 
    * 压缩任务主进程不掌握 sources 清单,out 兼作打开位置,记入 out */
   const src = paths?.archive;
   const out = paths?.dest ?? paths?.output;
+  const resolvedLabel = (ev.label || paths?.archive || paths?.output || paths?.dest || '').replace(/^.*[\\/]/, '');
   const idx = cache.findIndex((t) => t.id === ev.taskId);
   if (ev.status === 'running') {
     if (idx < 0) {
       cache.unshift({
         id: ev.taskId, kind: ev.kind,
-        label: (paths?.archive || paths?.output || paths?.dest || '').replace(/^.*[\\/]/, ''),
+        label: resolvedLabel,
         src, out, createdAt: Date.now(), status: 'running', percent: ev.percent,
       });
       cache = cache.slice(0, HISTORY_LIMIT);
-      /* 任务开始必须立即落盘:秒级任务可能在去抖窗口内崩溃(真实演练实测全程仅 303ms),
-         磁盘无记录则重启后无从标记"上次运行中断"——开始事件低频,同步写代价可接受 */
       scheduleWrite();
       flushTaskHistory();
       return;
     }
-    if (cache[idx].percent !== ev.percent) {
-      cache[idx] = { ...cache[idx], percent: ev.percent };
+    const nextLabel = cache[idx].label || resolvedLabel;
+    const nextSrc = cache[idx].src ?? src;
+    const nextOut = cache[idx].out ?? out;
+    if (cache[idx].percent !== ev.percent || nextLabel !== cache[idx].label || nextSrc !== cache[idx].src || nextOut !== cache[idx].out) {
+      cache[idx] = { ...cache[idx], percent: ev.percent, label: nextLabel, src: nextSrc, out: nextOut };
     } else {
       return; // 心跳同值事件:不标脏不写盘
     }
@@ -206,11 +208,14 @@ export function observeTaskEvent(ev: ProgressEvent, paths?: ObservePaths): void 
   }
   /* 终态:done/error/cancelled 定格;快任务终态先于建记录也要补全记录(竞态经验 3.x) */
   const base = idx >= 0 ? cache[idx] : {
-    id: ev.taskId, kind: ev.kind, label: (paths?.archive || paths?.output || paths?.dest || '').replace(/^.*[\\/]/, ''),
+    id: ev.taskId, kind: ev.kind, label: resolvedLabel,
     src, out, createdAt: Date.now(), status: 'running' as const,
   };
   const settled: PersistedTask = {
-    ...base, src: src ?? base.src, out: out ?? base.out,
+    ...base,
+    label: base.label || resolvedLabel,
+    src: src ?? base.src,
+    out: out ?? base.out,
     status: ev.status, finishedAt: Date.now(),
     percent: ev.status === 'done' ? 100 : base.percent,
     ...(ev.code !== undefined ? { errCode: ev.code } : {}),

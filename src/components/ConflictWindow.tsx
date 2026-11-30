@@ -1,39 +1,21 @@
 /**
- * 独立冲突窗口(参考 Bandizip「重复的文件」):右键解压遇到同名文件时单独弹出,
- * 不打开主界面。展示目标完整路径 + 现有/要解压文件的大小与时间对比,
- * 选择 跳过/覆盖/重命名 后由主进程直接启动解压任务。
+ * 独立冲突窗口 — 砍掉三段冗长导语与单选框二次点击,
+ * 左右并排视觉差异高亮对比 + 底栏 1 次点击完成决策(跳过 / 保留两者 / 覆盖)。
  */
 import { useEffect, useState } from 'react';
 import type { ConflictChoice, ConflictRequest } from '@shared/types';
 import AppLogo from './AppLogo';
+import FileGlyph from './FileGlyph';
 import { IconClose } from './icons';
-import { Button } from './ui/button';
+import { basename, fmtBytes, parentDir } from '../lib/format';
 import { cn } from '@/lib/utils';
-
-function fmtSize(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(2)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
-}
 
 function targetPath(dest: string, entry: string): string {
   return `${dest.replace(/[\\/]+$/, '')}\\${entry.replace(/\//g, '\\')}`;
 }
 
-function FileCard({ title, size, mtime }: { title: string; size: number; mtime: string }) {
-  return (
-    <div className="min-w-0 flex-1 rounded-[10px] border border-border bg-secondary/40 px-4 py-3">
-      <div className="text-[12px] font-semibold text-foreground">{title}</div>
-      <div className="mt-2 text-[13px] font-medium tabular-nums text-foreground">{fmtSize(size)}</div>
-      <div className="mt-1 truncate text-[11.5px] tabular-nums text-muted-foreground" title={mtime}>{mtime || '—'}</div>
-    </div>
-  );
-}
-
 export default function ConflictWindow() {
   const [req, setReq] = useState<ConflictRequest | null>(null);
-  const [choice, setChoice] = useState<ConflictChoice>('overwrite');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
@@ -42,20 +24,20 @@ export default function ConflictWindow() {
   }, []);
 
   const first = req?.conflicts[0];
-  const options: { v: ConflictChoice; label: string; hint?: string }[] = [
-    { v: 'skip', label: '跳过已有' },
-    { v: 'overwrite', label: '覆盖' },
-    { v: 'rename', label: '重命名', hint: first ? `${first.entry.split('/').pop()} (2)` : undefined },
-  ];
+  const fullTarget = req && first ? targetPath(req.dest, first.entry) : '';
+  const fileName = first ? basename(first.entry) : '—';
+  const dirPath = fullTarget ? parentDir(fullTarget) : '';
+  const totalCount = req?.conflicts.length ?? 0;
 
-  const submit = async () => {
-    if (busy) return;
+  const isBigger = !!(first && first.incomingSize > first.existingSize);
+  const isNewer = !!(first && first.incomingMtime && first.existingMtime && first.incomingMtime > first.existingMtime);
+
+  const submit = async (choice: ConflictChoice) => {
+    if (busy || !req) return;
     setBusy(true);
     setErr('');
     try {
       const r = await window.tz.conflictSubmit(choice);
-      /* 成功时主进程会直接关窗;失败(引擎未就绪等)必须解锁按钮并说明原因,
-         否则窗口留在原地且两个按钮都被 busy 禁用 = 点不动的僵尸窗 */
       if (!r.ok) { setErr(r.message); setBusy(false); }
     } catch (e) {
       setErr((e as Error).message ?? '提交失败');
@@ -65,66 +47,97 @@ export default function ConflictWindow() {
 
   return (
     <div className="flex h-screen select-none flex-col overflow-hidden bg-background text-foreground">
-      <header className="app-drag flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border/60 pl-5 text-[13px] font-semibold">
-        <AppLogo className="size-[22px] shrink-0" />
-        <span>TongZip</span>
+      <header className="app-drag flex h-[44px] shrink-0 items-center gap-2.5 bg-muted/65 pl-4 text-[13px] font-semibold">
+        <AppLogo className="size-[20px] shrink-0" />
+        <span>同名文件</span>
+        {totalCount > 1 && (
+          <span className="rounded-full bg-background px-2 py-0.5 text-[11.5px] font-medium tabular-nums text-secondary-foreground ring-1 ring-border/70">
+            共 {totalCount} 项
+          </span>
+        )}
         <div className="app-nodrag ml-auto flex items-center">
-          <button className="inline-flex h-[52px] w-[46px] items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
-            title="关闭" onClick={() => void window.tz.conflictCancel()}><IconClose className="size-3.5" /></button>
+          <button
+            type="button"
+            aria-label="关闭"
+            title="取消并关闭"
+            onClick={() => void window.tz.conflictCancel()}
+            className="inline-flex h-[44px] w-[44px] items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground"
+          >
+            <IconClose className="size-3.5" />
+          </button>
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col px-7 pb-5 pt-5">
-        <h1 className="text-[17px] font-bold">存在相同的文件</h1>
-        <p className="mt-1.5 text-[12.5px] leading-[1.6] text-muted-foreground">
-          {req && req.conflicts.length > 1 ? `目标位置已有 ${req.conflicts.length} 个同名文件,以下为第一个:` : '目标位置已有同名文件:'}
-        </p>
-        <p className="mt-1.5 break-all text-[12.5px] font-medium text-primary" title={req && first ? targetPath(req.dest, first.entry) : ''}>
-          {req && first ? targetPath(req.dest, first.entry) : '—'}
-        </p>
-
-        <div className="mt-4 flex gap-3">
-          <FileCard title="现有文件" size={first?.existingSize ?? 0} mtime={first?.existingMtime ?? ''} />
-          <FileCard title="要解压的文件" size={first?.incomingSize ?? 0} mtime={first?.incomingMtime ?? ''} />
+      <div className="flex min-h-0 flex-1 flex-col gap-3.5 px-5 py-4">
+        <div className="flex items-center gap-2.5">
+          <FileGlyph name={fileName} isDir={false} size={22} />
+          <div className="min-w-0 flex-1">
+            <b className="block truncate text-[15px] font-bold text-foreground" title={fullTarget}>{fileName}</b>
+            <span className="block truncate font-mono text-[11.5px] text-muted-foreground" title={dirPath}>{dirPath}</span>
+          </div>
         </div>
 
-        <div className="mt-4 text-[12px] text-muted-foreground">
-          选择以下选项{req && req.conflicts.length > 1 ? `(应用到全部 ${req.conflicts.length} 个文件)` : ''}:
-        </div>
-        <div className="mt-2 flex flex-col gap-1">
-          {options.map((o) => (
-            <button
-              key={o.v}
-              type="button"
-              onClick={() => setChoice(o.v)}
-              className={cn(
-                'flex h-[34px] items-center gap-2.5 rounded-lg px-2.5 text-left text-[12.5px] transition-colors',
-                choice === o.v ? 'bg-primary/[.10] font-semibold text-primary' : 'text-foreground hover:bg-accent',
-              )}
-            >
-              <span className={cn(
-                'grid size-[15px] shrink-0 place-items-center rounded-full border',
-                choice === o.v ? 'border-primary' : 'border-border',
-              )}>
-                {choice === o.v && <i className="size-[7px] rounded-full bg-primary" />}
-              </span>
-              {o.label}
-              {o.hint && <span className="truncate text-[11.5px] font-normal text-muted-foreground">{o.hint}</span>}
-            </button>
-          ))}
+        {/* 左右对称 PK 卡片 */}
+        <div className="grid grid-cols-[1fr_20px_1fr] items-center gap-2 tabular-nums">
+          <div className="flex flex-col gap-1 rounded-[10px] bg-muted/70 px-3.5 py-3">
+            <span className="text-[11.5px] font-semibold text-muted-foreground">目标目录现有</span>
+            <b className="text-[15px] font-bold text-foreground">{fmtBytes(first?.existingSize ?? 0)}</b>
+            <span className="truncate text-[11.5px] text-muted-foreground">{first?.existingMtime || '—'}</span>
+          </div>
+
+          <span className="text-center font-bold text-muted-foreground">→</span>
+
+          <div className="flex flex-col gap-1 rounded-[10px] bg-primary/[.08] px-3.5 py-3 ring-1.5 ring-primary">
+            <span className="text-[11.5px] font-semibold text-primary-text">压缩包内</span>
+            <b className="text-[15px] font-bold text-foreground">
+              {fmtBytes(first?.incomingSize ?? 0)}
+              {isBigger && <span className="ml-1 text-[12px] text-[color:var(--ok-ink)]">↑</span>}
+            </b>
+            <span className={cn('truncate text-[11.5px]', isNewer ? 'font-semibold text-[color:var(--ok-ink)]' : 'text-secondary-foreground')}>
+              {first?.incomingMtime || '—'}
+            </span>
+          </div>
         </div>
 
         {err && (
-          <div className="mt-3 rounded-lg border border-destructive/40 bg-destructive/[.06] px-3 py-2 text-[12px] text-destructive">
+          <div className="rounded-lg bg-destructive/10 px-3 py-1.5 text-[12px] text-destructive">
             {err}
           </div>
         )}
-
-        <div className="mt-auto flex justify-end gap-2 pt-5">
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => void window.tz.conflictCancel()}>取消</Button>
-          <Button size="sm" disabled={busy || !req} onClick={() => void submit()}>确定</Button>
-        </div>
       </div>
+
+      {/* 底栏:1 次点击直接决策 */}
+      <footer className="mt-auto flex h-[54px] shrink-0 items-center justify-between border-t border-border/70 px-5">
+        <span className="text-[12px] text-muted-foreground">
+          {totalCount > 1 ? `应用到全部 ${totalCount} 项` : ''}
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={busy || !req}
+            onClick={() => void submit('skip')}
+            className="h-8 rounded-lg px-3.5 text-[12.5px] font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-45"
+          >
+            跳过
+          </button>
+          <button
+            type="button"
+            disabled={busy || !req}
+            onClick={() => void submit('rename')}
+            className="h-8 rounded-lg bg-muted px-3.5 text-[12.5px] font-semibold text-foreground transition-colors hover:bg-accent disabled:opacity-45"
+          >
+            保留两者
+          </button>
+          <button
+            type="button"
+            disabled={busy || !req}
+            onClick={() => void submit('overwrite')}
+            className="h-8 rounded-lg bg-primary px-4 text-[12.5px] font-semibold text-primary-foreground shadow-[0_4px_12px_-4px_color-mix(in_srgb,var(--primary)_45%,transparent)] transition-colors hover:bg-primary/90 disabled:opacity-45"
+          >
+            覆盖
+          </button>
+        </div>
+      </footer>
     </div>
   );
 }

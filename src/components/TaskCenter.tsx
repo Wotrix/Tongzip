@@ -1,34 +1,32 @@
 /**
- * 任务中心 — 标题栏右上角入口展开的轻量浮层
- * 进行中:进度/速度/剩余时间/暂停·继续/取消;已完成:近期历史。
- * 暂停通过主进程挂起引擎子进程实现,进度会冻结在当前百分点。
+ * 任务中心浮层与共享任务行 — 完整归档文件名展示 + 对应格式高精度图标 + 一键快捷操作
  */
 import { useEffect, useState, type MouseEvent } from 'react';
 import type { JobKind } from '@shared/types';
 import { ContextMenu, useTaskHub, useToast, type DoneJob, type TrackedJob } from './ui';
-import { Button } from './ui/button';
+import FileGlyph from './FileGlyph';
 import {
-  IconClose, IconCompress, IconDelete, IconExtract, IconTest,
-  IconCheckCircle, IconWarn, IconClock, IconPause, IconPlay, IconReveal,
+  IconClose, IconArchive, IconDelete, IconExtract, IconShield, IconRename,
+  IconWarn, IconClock, IconPause, IconPlay, IconReveal,
   IconFolderOpen, IconCopy,
 } from './icons';
-import { fmtBytes } from '../lib/format';
+import { basename, fmtBytes, parentDir } from '../lib/format';
 import { cn } from '@/lib/utils';
 
-const KIND_LABEL: Record<JobKind, { run: string; done: string; icon: typeof IconCompress }> = {
-  compress: { run: '正在压缩', done: '压缩完成', icon: IconCompress },
-  extract: { run: '正在解压', done: '解压完成', icon: IconExtract },
-  test: { run: '正在测试', done: '测试完成', icon: IconTest },
-  delete: { run: '正在删除', done: '删除完成', icon: IconDelete },
+const KIND_LABEL: Record<JobKind, { run: string; done: string; badge: string; icon: typeof IconArchive }> = {
+  compress: { run: '压缩中', done: '压缩完成', badge: '压缩', icon: IconArchive },
+  extract: { run: '解压中', done: '解压完成', badge: '解压', icon: IconExtract },
+  test: { run: '校验中', done: '校验完好', badge: '校验', icon: IconShield },
+  delete: { run: '删除中', done: '删除完成', badge: '删除', icon: IconDelete },
+  edit: { run: '保存中', done: '保存完成', badge: '编辑', icon: IconRename },
 };
 export { KIND_LABEL };
 
-/** 基于最近两次采样估算速度(每秒百分点) */
 function slope(job: TrackedJob): number | null {
   const s = job.samples;
   if (s.length < 2) return null;
   const last = s[s.length - 1];
-  const prev = s[Math.max(0, s.length - 4)]; // ~2s 前的采样
+  const prev = s[Math.max(0, s.length - 4)];
   const dt = (last.t - prev.t) / 1000;
   if (dt < 0.8) return null;
   const dp = last.p - prev.p;
@@ -36,22 +34,21 @@ function slope(job: TrackedJob): number | null {
 }
 
 function fmtEta(sec: number | null): string {
-  if (sec == null || !Number.isFinite(sec) || sec <= 0) return '计算中';
-  if (sec < 60) return `约 ${Math.round(sec)} 秒`;
-  if (sec < 3600) return `约 ${Math.floor(sec / 60)} 分`;
-  return `约 ${(sec / 3600).toFixed(1)} 小时`;
+  if (sec == null || !Number.isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return `${Math.round(sec)}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`;
+  return `${(sec / 3600).toFixed(1)}h`;
 }
 
 function fmtAgo(at: number): string {
   const d = Math.max(0, Date.now() - at);
   if (d < 60_000) return '刚刚';
-  if (d < 3_600_000) return `${Math.floor(d / 60_000)} 分钟前`;
-  if (d < 86_400_000) return `${Math.floor(d / 3_600_000)} 小时前`;
+  if (d < 3_600_000) return `${Math.floor(d / 60_000)}m`;
+  if (d < 86_400_000) return `${Math.floor(d / 3_600_000)}h`;
   return new Date(at).toLocaleDateString();
 }
 export { fmtAgo };
 
-/** 先验存在性再在资源管理器中定位;死链(已删除/移走)时降级为 toast 提醒 */
 export function revealArchive(path: string, toast: (text: string, kind?: 'ok' | 'err' | 'info') => void) {
   void window.tz.exists(path).then((ok) => {
     if (ok) void window.tz.revealInExplorer(path);
@@ -59,14 +56,18 @@ export function revealArchive(path: string, toast: (text: string, kind?: 'ok' | 
   });
 }
 
-/** 任务卡右键菜单 hook:「打开文件位置」先验存在性再定位;菜单节点与 onContextMenu 绑定一起返回 */
 export function useTaskMenu(path?: string) {
   const toast = useToast();
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
   const menu = anchor && (
-    <ContextMenu x={anchor.x} y={anchor.y} onClose={() => setAnchor(null)} items={[
-      { label: '打开文件位置', icon: <IconReveal />, disabled: !path, onClick: () => { if (path) revealArchive(path, toast); } },
-    ]} />
+    <ContextMenu
+      x={anchor.x}
+      y={anchor.y}
+      onClose={() => setAnchor(null)}
+      items={[
+        { label: '打开文件位置', icon: <IconReveal />, disabled: !path, onClick: () => { if (path) revealArchive(path, toast); } },
+      ]}
+    />
   );
   const bind = {
     onContextMenu: (e: MouseEvent) => {
@@ -77,7 +78,6 @@ export function useTaskMenu(path?: string) {
   return { menu, bind };
 }
 
-/** 已完成任务的右键菜单:与首页「最近打开」同构(打开/打开文件位置/复制路径/从最近列表移除) */
 export function useDoneTaskMenu(h: DoneJob, onOpen?: (path: string) => void) {
   const toast = useToast();
   const { removeHistory } = useTaskHub();
@@ -100,13 +100,18 @@ export function useDoneTaskMenu(h: DoneJob, onOpen?: (path: string) => void) {
     });
   };
   const menu = anchor && (
-    <ContextMenu x={anchor.x} y={anchor.y} onClose={close} items={[
-      { label: '打开', icon: <IconFolderOpen />, disabled: !p || !alive || !onOpen, onClick: open },
-      { label: '打开文件位置', icon: <IconReveal />, disabled: !p || !alive, onClick: () => { close(); if (p) revealArchive(p, toast); } },
-      { label: '复制文件路径', icon: <IconCopy />, disabled: !p, onClick: () => { close(); if (p) void navigator.clipboard.writeText(p).then(() => toast('已复制到剪贴板')).catch(() => toast('复制失败', 'err')); } },
-      { sep: true, label: '' },
-      { label: '从最近列表移除', icon: <IconDelete />, danger: true, onClick: () => { close(); removeHistory(h.taskId); } },
-    ]} />
+    <ContextMenu
+      x={anchor.x}
+      y={anchor.y}
+      onClose={close}
+      items={[
+        { label: '打开', icon: <IconFolderOpen />, disabled: !p || !alive || !onOpen, onClick: open },
+        { label: '打开文件位置', icon: <IconReveal />, disabled: !p || !alive, onClick: () => { close(); if (p) revealArchive(p, toast); } },
+        { label: '复制路径', icon: <IconCopy />, disabled: !p, onClick: () => { close(); if (p) void navigator.clipboard.writeText(p).then(() => toast('已复制路径')).catch(() => toast('复制失败', 'err')); } },
+        { sep: true, label: '' },
+        { label: '移除记录', icon: <IconDelete />, danger: true, onClick: () => { close(); removeHistory(h.taskId); } },
+      ]}
+    />
   );
   const bind = {
     onContextMenu: (e: MouseEvent) => {
@@ -119,7 +124,6 @@ export function useDoneTaskMenu(h: DoneJob, onOpen?: (path: string) => void) {
 
 export function RunningCard({ job }: { job: TrackedJob }) {
   const meta = KIND_LABEL[job.kind];
-  const Icon = meta.icon;
   const toast = useToast();
   const { menu, bind } = useTaskMenu(job.path);
   const [paused, setPaused] = useState(false);
@@ -131,6 +135,10 @@ export function RunningCard({ job }: { job: TrackedJob }) {
   const failed = job.status === 'error' || job.status === 'cancelled';
   const running = job.status === 'running';
   const indet = job.percent < 0 && running;
+
+  const displayName = job.label || (job.path ? basename(job.path) : '') || job.file || meta.run;
+  const hasFile = !!(job.label || job.path);
+
   const togglePause = async () => {
     if (busy) return;
     setBusy(true);
@@ -138,97 +146,284 @@ export function RunningCard({ job }: { job: TrackedJob }) {
     if (r.ok) setPaused(r.data);
     setBusy(false);
   };
+
+  const etaStr = fmtEta(etaSec);
+  const rightMetrics = [
+    speed != null && running ? `${fmtBytes(speed)}/s` : '',
+    running && !paused && etaStr ? etaStr : '',
+    paused && running ? '已暂停' : '',
+  ].filter(Boolean).join(' · ');
+
   return (
-    <div className="rounded-lg px-2.5 pt-2.5 pb-[11px] transition-colors hover:bg-muted" {...bind}>
+    <div className="rounded-[10px] px-3.5 py-3 transition-colors" {...bind}>
       {menu}
-      <div className="flex items-center gap-2 text-[12.5px] font-semibold [&_svg]:size-[15px] [&_svg]:shrink-0">
-        {done
-          ? <IconCheckCircle className="text-primary" />
-          : failed
-            ? <IconWarn className="text-destructive" />
-            : <Icon className="text-muted-foreground" />}
-        <span>{done ? `${meta.done.replace('完成', '')}完成` : failed ? '任务已中断' : paused ? '已暂停' : meta.run}</span>
-        <span className="ml-auto flex gap-0.5">
-          {/* 终态卡的「打开文件位置」图标钮:运行中不显(压缩输出尚未落盘,点了只会误报不存在) */}
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-[8px] bg-background shadow-2xs ring-1 ring-border/55">
+          {failed ? <IconWarn className="size-4 text-destructive" />
+            : hasFile ? <FileGlyph name={displayName} isDir={false} size={20} />
+              : <meta.icon className="size-4 text-primary-text" />}
+        </span>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <b className="break-all text-[13.5px] font-semibold leading-snug text-foreground" title={job.path || displayName}>
+              {displayName}
+            </b>
+            <span className="shrink-0 rounded bg-primary/10 px-1.5 py-[1px] text-[10.5px] font-semibold text-primary-text">
+              {meta.badge}
+            </span>
+          </div>
+          {(job.path || (job.file && job.file !== displayName)) && (
+            <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground" title={job.path || job.file}>
+              {job.file && running && job.file !== displayName ? job.file : job.path ? parentDir(job.path) : ''}
+            </div>
+          )}
+        </div>
+
+        <span className="ml-auto flex shrink-0 items-center gap-1">
           {!running && job.path && (
-            <Button variant="ghost" size="icon-xs" className="size-[26px] rounded-md text-muted-foreground hover:bg-[var(--bg-active)]"
-              title="打开文件位置" onClick={() => revealArchive(job.path!, toast)}>
-              <IconReveal className="size-3" />
-            </Button>
+            <button
+              type="button"
+              title="打开文件位置"
+              aria-label="定位"
+              onClick={() => revealArchive(job.path!, toast)}
+              className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-[var(--bg-active)] hover:text-foreground"
+            >
+              <IconReveal className="size-3.5" />
+            </button>
           )}
           {running && (
-            <Button variant="ghost" size="icon-xs" className="size-[26px] rounded-md text-muted-foreground" disabled={busy}
-              title={paused ? '继续任务' : '暂停任务'} onClick={() => void togglePause()}>
-              {paused ? <IconPlay className="size-3" /> : <IconPause className="size-3" />}
-            </Button>
+            <button
+              type="button"
+              disabled={busy}
+              title={paused ? '继续' : '暂停'}
+              aria-label={paused ? '继续' : '暂停'}
+              onClick={() => void togglePause()}
+              className="inline-flex h-7 min-w-7 items-center justify-center gap-1 rounded-md bg-background/80 px-1.5 text-[12px] text-secondary-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              {paused ? <IconPlay className="size-3.5" /> : <IconPause className="size-3.5" />}
+              <span className="btn-lbl">{paused ? '继续' : '暂停'}</span>
+            </button>
           )}
           {running && (
-            <Button variant="ghost" size="icon-xs" className="size-[26px] rounded-md text-muted-foreground" title="取消任务"
-              onClick={() => void window.tz.cancelTask(job.taskId)}>
-              <IconClose className="size-3" />
-            </Button>
+            <button
+              type="button"
+              title="取消任务"
+              aria-label="取消"
+              onClick={() => void window.tz.cancelTask(job.taskId)}
+              className="inline-flex h-7 min-w-7 items-center justify-center gap-1 rounded-md bg-destructive/10 px-1.5 text-[12px] text-[color:var(--danger-ink)] transition-colors hover:bg-destructive/18"
+            >
+              <IconClose className="size-3.5" />
+              <span className="btn-lbl">取消</span>
+            </button>
           )}
         </span>
       </div>
-      <div className="mt-[3px] overflow-hidden text-ellipsis whitespace-nowrap text-[11.5px] text-muted-foreground" title={job.label || job.file}>{job.label || job.file}</div>
-      {job.message && failed && <div className="mt-[3px] overflow-hidden text-ellipsis whitespace-nowrap text-[11.5px] text-destructive">{job.message}</div>}
-      <div className="relative mt-2 h-1 overflow-hidden rounded-[2px] bg-border">
-        <i className={cn(
-          'block h-full rounded-[2px] bg-primary transition-[width] duration-[250ms] ease-out',
-          indet && 'w-[34%] animate-[indet_1.2s_ease-in-out_infinite]',
-          failed && 'bg-destructive',
-        )} style={{ width: job.percent >= 0 ? `${job.percent}%` : undefined }} />
+
+      {job.message && failed && (
+        <div className="mt-1.5 text-[12px] text-destructive">{job.message}</div>
+      )}
+
+      <div className="relative my-2.5 h-[5px] overflow-hidden rounded-full bg-border/80">
+        <i
+          className={cn(
+            'block h-full rounded-full bg-primary transition-[width] duration-[250ms] ease-out',
+            indet && 'w-[34%] animate-[indet_1.2s_ease-in-out_infinite]',
+            done && 'bg-[color:var(--ok)]',
+            failed && 'bg-destructive',
+          )}
+          style={{ width: job.percent >= 0 ? `${job.percent}%` : undefined }}
+        />
       </div>
-      {/* 数据行:相邻单元格搭配(紫=体量/进度,灰=速率/时间),单元格间 1px 分隔线,对齐用户参考图 */}
-      <div className="mt-[6px] flex w-fit divide-x divide-border overflow-hidden rounded-[6px] text-[11.5px] tabular-nums [&>span]:px-2 [&>span]:py-[3px]">
-        <span className="bg-primary/[.13] text-foreground">{job.percent >= 0 ? `${job.percent}%` : running ? '进行中' : ''}</span>
-        {speed != null && running && <span className="bg-muted text-foreground">{fmtBytes(speed)}/秒</span>}
-        {running && !paused && <span className="bg-muted text-foreground">{fmtEta(etaSec)}</span>}
-        {paused && running && <span className="bg-primary/[.13] text-[color:var(--warn)]">进度已冻结</span>}
-        {job.totalBytes != null && <span className="bg-primary/[.13] text-foreground">{fmtBytes(job.totalBytes)}</span>}
+
+      <div className="flex items-center justify-between text-[12px] tabular-nums text-muted-foreground">
+        <span>
+          {job.percent >= 0 ? `${job.percent}%` : running ? meta.run : ''}
+          {job.totalBytes != null ? ` · ${fmtBytes(job.totalBytes)}` : ''}
+        </span>
+        {rightMetrics && <span>{rightMetrics}</span>}
       </div>
     </div>
   );
 }
 
-export function HistoryRow({ h, onOpen }: { h: DoneJob; onOpen?: (path: string) => void }) {
+export function HistoryRow({ h, onOpen, detailed = false }: {
+  h: DoneJob;
+  onOpen?: (path: string) => void;
+  /** 任务中心独立页开启两行完整展示,首页/浮层保持单行紧凑 */
+  detailed?: boolean;
+}) {
   const meta = KIND_LABEL[h.kind];
-  /* 3.4 恢复态:中断/可重试不并入失败红——中断结果未知(不假定成败),可重试等待手动重发 */
+  const KindIcon = meta.icon;
   const interrupted = h.status === 'interrupted';
   const retryable = h.status === 'retryable';
   const failed = h.status === 'error' || h.status === 'cancelled';
-  const Icon = h.status === 'done' ? IconCheckCircle : interrupted || retryable ? IconClock : IconWarn;
   const toast = useToast();
+  const { removeHistory } = useTaskHub();
   const { menu, bind } = useDoneTaskMenu(h, onOpen);
-  /* 点击行:先验存在性再在标签中打开压缩包(删除类任务的目标已消失,自然降级为 toast) */
   const openable = h.status === 'done' && !!h.path && !!onOpen;
+  const fullName = h.label || (h.path ? basename(h.path) : '') || meta.done;
+  const hasArchiveName = !!(h.label || h.path);
+
   const openIt = () => {
     if (!openable) return;
     const p = h.path!;
-    void window.tz.exists(p).then((ok) => ok ? onOpen!(p) : toast('文件已不存在或被移除', 'err'));
+    void window.tz.exists(p).then((ok) => (ok ? onOpen!(p) : toast('文件已不存在或被移除', 'err')));
   };
+
+  if (interrupted && h.txnRolledBack) {
+    return (
+      <div
+        className="flex min-h-9 items-center gap-2.5 rounded-[9px] bg-[var(--warn-soft)] px-3 py-1.5 text-[12.5px] font-medium text-[color:var(--warn-ink)]"
+        {...bind}
+        title="上次运行中断，已由事务日志安全还原原始压缩包"
+      >
+        {menu}
+        <IconShield className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 break-all">{fullName} — 中断已安全回滚</span>
+        <span className="shrink-0 tabular-nums opacity-80">{fmtAgo(h.at)}</span>
+      </div>
+    );
+  }
+
+  if (detailed) {
+    return (
+      <div
+        className={cn(
+          'group flex items-center gap-3 rounded-[10px] px-3 py-2.5 transition-colors hover:bg-muted/70 active:bg-[var(--bg-active)]',
+          openable && 'cursor-pointer',
+        )}
+        onClick={openIt}
+        {...bind}
+        title={h.path || fullName}
+      >
+        {menu}
+        {/* 匹配对应归档格式的高精度图标 + 左下/右下状态点 */}
+        <span className="relative grid size-9 shrink-0 place-items-center rounded-[9px] bg-muted/75 group-hover:bg-background">
+          {hasArchiveName ? (
+            <FileGlyph name={fullName} isDir={false} size={22} />
+          ) : (
+            <KindIcon className="size-[17px] text-primary-text" />
+          )}
+          <span
+            className={cn(
+              'absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background',
+              failed ? 'bg-destructive' : interrupted || retryable ? 'bg-[color:var(--warn)]' : 'bg-[color:var(--ok)]',
+            )}
+          />
+        </span>
+
+        {/* 完整名称(允许自然换行不截断主名) + 动作胶囊 + 完整路径 */}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={cn('break-all text-[13.5px] font-semibold leading-snug text-foreground', failed && 'text-[color:var(--danger-ink)]')}>
+              {fullName}
+            </span>
+            <span
+              className={cn(
+                'shrink-0 rounded px-1.5 py-[1px] text-[10.5px] font-semibold',
+                failed ? 'bg-destructive/12 text-[color:var(--danger-ink)]'
+                  : interrupted || retryable ? 'bg-[var(--warn-soft)] text-[color:var(--warn-ink)]'
+                    : 'bg-[var(--ok-soft)] text-[color:var(--ok-ink)]',
+              )}
+            >
+              {failed ? (h.status === 'cancelled' ? '已取消' : '失败') : interrupted ? '已中断' : meta.badge}
+            </span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-muted-foreground">
+            {h.path ? (
+              <span className="min-w-0 truncate font-mono" title={h.path}>{parentDir(h.path)}</span>
+            ) : h.message ? (
+              <span className="min-w-0 truncate">{h.message}</span>
+            ) : (
+              <span>{meta.done}</span>
+            )}
+          </div>
+        </div>
+
+        <span className="w-14 shrink-0 text-right text-[12px] tabular-nums text-muted-foreground">{fmtAgo(h.at)}</span>
+
+        <div className="flex w-[88px] shrink-0 items-center justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+          {openable && (
+            <button
+              type="button"
+              title="打开压缩包"
+              aria-label="打开"
+              onClick={(e) => { e.stopPropagation(); openIt(); }}
+              className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-background hover:text-primary-text"
+            >
+              <IconFolderOpen className="size-[14px]" />
+            </button>
+          )}
+          {h.path && (
+            <button
+              type="button"
+              title="在资源管理器中定位"
+              aria-label="定位"
+              onClick={(e) => { e.stopPropagation(); revealArchive(h.path!, toast); }}
+              className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+            >
+              <IconReveal className="size-[14px]" />
+            </button>
+          )}
+          <button
+            type="button"
+            title="移除此记录"
+            aria-label="移除"
+            onClick={(e) => { e.stopPropagation(); removeHistory(h.taskId); }}
+            className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+          >
+            <IconClose className="size-[13px]" />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className={cn(
-      'group flex h-[34px] items-center gap-2.5 rounded-lg px-3 text-[12.5px] text-muted-foreground',
-      'transition-colors hover:bg-accent active:bg-[var(--bg-active)] [&_svg]:size-[15px] [&_svg]:shrink-0',
-      openable && 'cursor-pointer',
-      failed && 'text-destructive',
-      interrupted && 'text-[color:var(--warn)]',
-    )} onClick={openIt} {...bind}
-      title={interrupted && h.txnRolledBack ? '上次运行中断;该归档已由事务 journal 回滚到任务前状态' : undefined}>
+    <div
+      className={cn(
+        'group flex h-[42px] items-center gap-2.5 rounded-[9px] px-2 text-[13px] transition-colors hover:bg-muted/70 active:bg-[var(--bg-active)]',
+        openable && 'cursor-pointer',
+      )}
+      onClick={openIt}
+      {...bind}
+      title={h.path ? `${fullName}\n${h.path}` : (h.message || fullName)}
+    >
       {menu}
-      <Icon className={h.status === 'done' ? 'text-[color:var(--ok)]' : failed ? 'text-destructive' : undefined} />
-      <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-        {interrupted ? '上次运行中断' : retryable ? `可重试 · ${meta.done}` : h.label ? `${meta.done} · ${h.label}` : meta.done}
+      <span className="relative grid size-7 shrink-0 place-items-center rounded-[7px] bg-muted/70 group-hover:bg-background">
+        {hasArchiveName ? (
+          <FileGlyph name={fullName} isDir={false} size={18} />
+        ) : (
+          <KindIcon className="size-[14px] text-primary-text" />
+        )}
+        <span
+          className={cn(
+            'absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-background',
+            failed ? 'bg-destructive' : interrupted || retryable ? 'bg-[color:var(--warn)]' : 'bg-[color:var(--ok)]',
+          )}
+        />
       </span>
-      <span className="shrink-0 text-[11.5px] text-muted-foreground group-hover:invisible">{fmtAgo(h.at)}</span>
-      {/* 悬停 reveal:行右缘浮现「打开文件位置」图标钮(时间戳隐身让位),内嵌钮悬停面用深一档 --bg-active */}
+
+      <span className={cn('min-w-0 flex-1 truncate font-medium text-foreground', failed && 'text-[color:var(--danger-ink)]')}>
+        {fullName}
+      </span>
+
+      <span className="shrink-0 rounded bg-muted/80 px-1.5 py-[1px] text-[10.5px] font-medium text-muted-foreground">
+        {failed ? (h.status === 'cancelled' ? '取消' : '失败') : meta.badge}
+      </span>
+
+      <span className="w-10 shrink-0 text-right text-[11.5px] tabular-nums text-muted-foreground">{fmtAgo(h.at)}</span>
+
       {h.path && (
-        <button className={cn(
-          'hidden h-[22px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground',
-          'group-hover:flex hover:bg-[var(--bg-active)] hover:text-foreground [&_svg]:size-[13px]',
-        )} title="打开文件位置" onClick={(e) => { e.stopPropagation(); revealArchive(h.path!, toast); }}>
-          <IconReveal />
+        <button
+          type="button"
+          title="打开文件位置"
+          aria-label="定位"
+          onClick={(e) => { e.stopPropagation(); revealArchive(h.path!, toast); }}
+          className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+        >
+          <IconReveal className="size-[13px]" />
         </button>
       )}
     </div>
@@ -240,28 +435,33 @@ export default function TaskCenter({ onClose, openArchive }: { onClose: () => vo
   return (
     <>
       <div className="fixed inset-0 z-70" onMouseDown={onClose} />
-      <div className="absolute top-[46px] right-[130px] z-80 flex max-h-[calc(100vh-70px)] w-[380px] flex-col overflow-hidden rounded-[10px] border border-border bg-popover text-popover-foreground shadow-[var(--shadow-sheet)]">
-        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-3.5 text-[12.5px] font-semibold">
-          <IconClock className="size-[15px] text-muted-foreground" />
-          任务中心
-          <span className="ml-auto text-[11.5px] font-normal text-muted-foreground">{jobs.length ? `${jobs.length} 个进行中` : '无进行中任务'}</span>
-        </div>
-        <div className="flex flex-col gap-0.5 overflow-auto p-1.5">
-          {jobs.length === 0 && history.length === 0 && (
-            <div className="py-[26px] text-center text-[12.5px] text-muted-foreground">暂无任务<br />拖入文件即可开始</div>
-          )}
-          {jobs.length > 0 && <div className="px-2 pt-2 pb-1 text-[11px] uppercase tracking-[.05em] text-muted-foreground">进行中</div>}
-          {jobs.map((j) => <RunningCard key={j.taskId} job={j} />)}
+      <div className="absolute right-[138px] top-[42px] z-80 flex max-h-[calc(100vh-64px)] w-[360px] flex-col overflow-hidden rounded-[12px] border border-border bg-popover p-2.5 text-popover-foreground shadow-[var(--shadow-sheet)]">
+        <div className="mb-1.5 flex items-center justify-between px-1.5 text-[13px] font-semibold">
+          <span>队列</span>
           {history.length > 0 && (
-            <>
-              <div className="flex items-center px-2 pt-2 pb-1 text-[11px] uppercase tracking-[.05em] text-muted-foreground">
-                <span className="flex-1">最近完成</span>
-                <Button variant="ghost" size="xs" className="h-[22px] px-1.5 text-[11px] font-normal" onClick={clearHistory}>清空</Button>
-              </div>
-              {/* 打开后收起浮层,焦点交给新标签 */}
-              {history.map((h) => <HistoryRow key={h.taskId + h.at} h={h} onOpen={openArchive && ((p) => { openArchive(p); onClose(); })} />)}
-            </>
+            <button
+              type="button"
+              title="清空历史记录"
+              aria-label="清空"
+              onClick={clearHistory}
+              className="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <IconDelete className="size-3.5" />
+            </button>
           )}
+        </div>
+        <div className="flex flex-col gap-1 overflow-auto">
+          {jobs.length === 0 && history.length === 0 && (
+            <div className="py-6 text-center text-[12.5px] text-muted-foreground">空闲</div>
+          )}
+          {jobs.map((j) => (
+            <div key={j.taskId} className="rounded-[9px] bg-muted/65">
+              <RunningCard job={j} />
+            </div>
+          ))}
+          {history.map((h) => (
+            <HistoryRow key={h.taskId + h.at} h={h} onOpen={openArchive && ((p) => { openArchive(p); onClose(); })} />
+          ))}
         </div>
       </div>
     </>

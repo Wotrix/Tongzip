@@ -5,6 +5,13 @@
 
 @import "tailwindcss";
 
+/* 全局默认过渡:绝大多数 hover/选中反馈需要“快出慢收”的 ease-out,
+   但只有未显式覆盖时生效;离场/展开仍走组件自己的曲线。 */
+@theme {
+  --default-transition-duration: 150ms;
+  --default-transition-timing-function: cubic-bezier(.22, 1, .36, 1);
+}
+
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 :root {
@@ -20,7 +27,7 @@
   --secondary: #f8f8fc;
   --secondary-foreground: #55536b;
   --muted: #f3f2fa;
-  --muted-foreground: #77778d;
+  --muted-foreground: #6b6a80;
   /* shadcn 的 accent 是悬停面;命名加 -ui 后缀避开 app.css 后载的品牌色 --accent。
      底色带 8% 品牌色——纯灰显素,满蓝显重,淡染刚好(六色预设自动跟随) */
   --accent-ui: color-mix(in srgb, var(--primary) 8%, #fff);
@@ -33,13 +40,15 @@
   /* 品牌主色 竹影紫 #5A36DE(与设置页六色预设一致;violet=基准) */
   --primary: #5a36de;
   --primary-foreground: #ffffff;
+  --primary-text: #5a36de;   /* 强调色当文字用(链接/图标文字):白底需 ≥4.5,橙/青/绿压深 */
   --ring: color-mix(in srgb, var(--primary) 45%, transparent);
 
-  &[data-accent='blue']   { --primary: #2b6ef4; }
-  &[data-accent='orange'] { --primary: #f0862b; }
-  &[data-accent='cyan']   { --primary: #14b0c4; }
-  &[data-accent='green']  { --primary: #2fa466; }
-  &[data-accent='indigo'] { --primary: #4f5ff0; }
+  /* 强调色预设:橙/青/绿亮度高,前景改深墨(白字只有 2.58~3.17,深墨 5.08~6.26);蓝/靛/紫保持白字 */
+  &[data-accent='blue']   { --primary: #2b6ef4; --primary-text: #2b6ef4; }
+  &[data-accent='orange'] { --primary: #f0862b; --primary-foreground: #20202b; --primary-text: #a85a0d; }
+  &[data-accent='cyan']   { --primary: #14b0c4; --primary-foreground: #20202b; --primary-text: #0b7683; }
+  &[data-accent='green']  { --primary: #2fa466; --primary-foreground: #20202b; --primary-text: #17703f; }
+  &[data-accent='indigo'] { --primary: #4f5ff0; --primary-text: #4f5ff0; }
 
   /* Win11 Mica 右键菜单表面(本期保留,平移自 app.css) */
   --mica-bg: rgba(246, 247, 249, .82);
@@ -64,7 +73,7 @@
   --secondary: oklch(0.274 0.006 286.033);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.274 0.006 286.033);
-  --muted-foreground: oklch(0.705 0.015 286.067);
+  --muted-foreground: #8f8ba0;
   --accent-ui: color-mix(in srgb, var(--primary) 16%, #1c1b22);
   --accent-ui-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.23);
@@ -74,12 +83,13 @@
 
   /* 深色下 accent 提亮(旧版深色统一成蓝色,迁移后各 accent 保持本色) */
   --primary: #7c5cf0;
+  --primary-text: color-mix(in srgb, var(--primary) 78%, #fff);
   --ring: color-mix(in srgb, var(--primary) 55%, transparent);
 
   &[data-accent='blue']   { --primary: color-mix(in srgb, #2b6ef4 85%, #fff); }
-  &[data-accent='orange'] { --primary: color-mix(in srgb, #f0862b 85%, #fff); }
-  &[data-accent='cyan']   { --primary: color-mix(in srgb, #14b0c4 85%, #fff); }
-  &[data-accent='green']  { --primary: color-mix(in srgb, #2fa466 85%, #fff); }
+  &[data-accent='orange'] { --primary: color-mix(in srgb, #f0862b 85%, #fff); --primary-foreground: #20202b; }
+  &[data-accent='cyan']   { --primary: color-mix(in srgb, #14b0c4 85%, #fff); --primary-foreground: #20202b; }
+  &[data-accent='green']  { --primary: color-mix(in srgb, #2fa466 85%, #fff); --primary-foreground: #20202b; }
   &[data-accent='indigo'] { --primary: color-mix(in srgb, #4f5ff0 85%, #fff); }
 
   --mica-bg: rgba(45, 49, 55, .82);
@@ -105,6 +115,7 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-text: var(--primary-text);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);

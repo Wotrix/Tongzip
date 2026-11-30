@@ -161,6 +161,10 @@ export interface CompressJob {
   volume?: string;
   /** 从输出中排除(删除后再添加) */
   updateMode?: boolean;
+  /** 发送用途预设(对标 ArcZip:按接收端自动优化兼容与过滤规则) */
+  purpose?: 'general' | 'windows' | 'macos' | 'linux';
+  /** 压缩排除通配规则(映射为 7z -xr!<pattern>,如 .DS_Store / Thumbs.db) */
+  excludePatterns?: string[];
 }
 
 /** 解压任务参数 */
@@ -212,6 +216,26 @@ export interface ConflictRequest {
   password?: string;
   totalBytes?: number;
   conflicts: ExtractConflict[];
+}
+
+/** Mini 快速浏览窗口的启动上下文:主窗把当前压缩包交给主进程,再转给 ?window=mini 渲染 */
+export interface MiniPayload {
+  archive: string;
+  /** 初始进入的目录前缀(归档内相对路径,空=根) */
+  prefix?: string;
+}
+
+/** 右侧预览抽屉:主窗只传元信息,内容由抽屉自己按需提取 */
+export interface PreviewPayload {
+  archive: string;
+  /** 当前选中的单个文件;null=未选中/多选,显示压缩包概要 */
+  entry: ArchiveEntry | null;
+  format: string;
+  archiveSize: number;
+  entryCount: number;
+  hasEncrypted: boolean;
+  selectedCount: number;
+  selectedSize: number;
 }
 
 /** 解压启动结果:taskId=任务已启动;conflicts=ask 预检发现的已存在目标文件清单(上限 50 项) */
@@ -293,7 +317,15 @@ export interface TxnRecoveryInfo {
 }
 
 /** 任务类型 */
-export type JobKind = 'compress' | 'extract' | 'test' | 'delete';
+export type JobKind = 'compress' | 'extract' | 'test' | 'delete' | 'edit';
+
+/**
+ * 包内编辑指令(保存时一次性落盘):重命名条目 / 删除条目。
+ * 路径一律使用归档内原始路径,渲染层负责把多次改名收敛成 from→最终名 一条。
+ */
+export type EntryEdit =
+  | { kind: 'rename'; from: string; to: string }
+  | { kind: 'delete'; path: string };
 
 /**
  * 持久化任务状态机(阶段 3.4)。恢复原则:恢复状态不重放任务。
@@ -347,6 +379,48 @@ export interface ProgressEvent {
   message?: string;
   /** status=error 时的机读错误码(如 NEED_PASSWORD),渲染层据此分支重试而非匹配文案 */
   code?: string;
+  /** 完整任务对象名称(如归档文件名),主进程在首帧即注入,杜绝竞态丢名 */
+  label?: string;
+  /** 关联目标路径(源包或输出产物路径) */
+  targetPath?: string;
+}
+
+/** 文件/包内条目哈希校验结果 */
+export interface FileHashResult {
+  sha256: string;
+  md5: string;
+  crc32: string;
+  size: number;
+}
+
+/** 跨平台压缩前兼容性体检提醒 */
+export interface CompatWarning {
+  path: string;
+  reason: 'reserved' | 'illegal' | 'long_path' | 'junk';
+  detail: string;
+}
+
+/** 包内直接编辑自动写回事件 */
+export interface DirectEditEvent {
+  id: string;
+  archive: string;
+  entry: string;
+  status: 'watching' | 'saving' | 'saved' | 'error' | 'closed';
+  message?: string;
+}
+
+/** 文件盒(Shelf)暂存条目:支持本地磁盘文件与跨多个压缩包的条目混合收集 */
+export interface ShelfItem {
+  id: string;
+  kind: 'disk' | 'entry';
+  name: string;
+  /** disk 时为绝对路径;entry 时为包内相对路径 */
+  path: string;
+  /** entry 时为所属归档绝对路径 */
+  archive?: string;
+  password?: string;
+  isDir?: boolean;
+  size?: number;
 }
 
 /** 磁盘目录条目 — 应用内文件夹浏览的数据单元(路径统一正斜杠) */
@@ -451,6 +525,17 @@ export interface ContextMenuSettings {
   compressDialog: boolean;
 }
 
+/** 浏览视图模式:详细列表 / 图标网格 / 分栏 */
+export type BrowseViewMode = 'list' | 'grid' | 'columns';
+
+/** 加密密码本条目(复刻 ArcZip PasswordBookEntryData) */
+export interface PasswordEntry {
+  key: string;
+  label: string;
+  password: string;
+  savedAt: string;
+}
+
 /** 设置项 */
 export interface Settings {
   theme: 'auto' | 'light' | 'dark';
@@ -460,7 +545,12 @@ export interface Settings {
   contextMenu: ContextMenuSettings;
   /** 已写入注册表的菜单结构版本:升级后菜单项/结构变化时,启动只重写一次(缺省=0) */
   shellMenuVersion?: number;
-  dblClickAction: 'open' | 'extractDialog' | 'quickExtract';
+  /** 双击/关联打开压缩包的动作:mini=弹快速浏览小窗(默认) / open=完整工作区 / extractDialog=询问去向 / quickExtract=快速解压 */
+  dblClickAction: 'mini' | 'open' | 'extractDialog' | 'quickExtract';
+  /** Mini 窗口悬浮预览触发延迟(ms):300–1500,默认 600;复刻 ArcZip ArchiveHoverPreviewSettingsPanel */
+  hoverPreviewDelay: number;
+  /** 历史默认 open→mini 的一次性迁移标记(避免覆盖用户之后主动改回 open 的选择) */
+  dblClickMiniMigrated?: boolean;
   rememberPassword: boolean;
   /** 任务窗成功后是否自动关闭(默认 true);用户可在任务窗勾选「完成后不要关闭此窗口」长期保留 */
   taskWindowAutoClose: boolean;
@@ -486,12 +576,16 @@ export interface Settings {
   browseDetails: boolean;
   /** 目录树是否收起为 36px 竖条:用户切换跨会话记忆,默认完整展示 */
   browseTreeRail: boolean;
-  /** 浏览工具栏按钮是否带文字标注:false=纯图标(默认,悬停出提示),true=图标+文字 */
+  /** 浏览工具栏与操作按钮是否带文字标注:false=纯图标(默认,悬停出提示),true=图标+文字 */
   toolbarLabels: boolean;
+  /** 窗口骨架视觉风格:soft=柔和层叠(默认) / crisp=深邃领航 / bento=悬浮双岛 */
+  uiStyle?: 'soft' | 'crisp' | 'bento';
   /** 浏览文件列表可拖列宽(px):缺省=该列按当前目录内容自适应收紧(尽量小且完整),拖过才定宽;双击回自适应 */
   listColumnWidths: { type?: number; size?: number; packed?: number; time?: number; name?: number };
   /** 被拖到 0 而隐藏的列(名称列不可隐藏);表头右键菜单可恢复 */
   hiddenColumns: string[];
+  /** 浏览文件列表的视图模式:list=详细列表(默认) / grid=图标 / columns=分栏 */
+  browseViewMode: BrowseViewMode;
   /** 解压资源防护上限覆盖(阶段 3.2):缺省=DEFAULT_GUARD 安全默认值;放开上限属明确风险操作 */
   guard: Partial<GuardLimits>;
 }
@@ -504,6 +598,8 @@ export interface LaunchPayload {
    *  ISS-11:协议单一入口,由主进程 parseArgv 提取、渲染层经 tokenToFormat 解析;
    *  无法识别的显式请求必须明确报错,禁止静默回退默认格式 */
   token?: string;
+  /** Mini 窗口「打开工作区」:强制主窗以浏览标签打开该包(忽略双击动作设置) */
+  view?: 'workspace';
 }
 
 /* ------------------------------------------------------------------ */
@@ -555,6 +651,16 @@ export const IPC = {
   windowMinimize: 'tz:win-minimize',
   windowMaximize: 'tz:win-maximize',
   windowClose: 'tz:win-close',
+  windowPin: 'tz:win-pin',
+  windowPinStatus: 'tz:win-pin-status',
+  miniWindowOpen: 'tz:mini-window-open',
+  miniContext: 'tz:mini-context',
+  thumbnail: 'tz:thumbnail',
+  pwbookList: 'tz:pwbook-list',
+  pwbookFind: 'tz:pwbook-find',
+  pwbookPut: 'tz:pwbook-put',
+  pwbookRemove: 'tz:pwbook-remove',
+  pwbookClear: 'tz:pwbook-clear',
   getLaunchPayload: 'tz:get-launch-payload',
   progress: 'tz:progress',
   launchEvent: 'tz:launch-event',
