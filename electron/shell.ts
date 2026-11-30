@@ -312,7 +312,7 @@ export async function registerDefaultAppCapabilities(): Promise<void> {
 }
 
 /** 卸载时一并清理默认应用登记,避免「设置」里残留死条目 */
-async function unregisterDefaultAppCapabilities(): Promise<void> {
+export async function unregisterDefaultAppCapabilities(): Promise<void> {
   await regQuiet('delete', 'HKCU\\Software\\RegisteredApplications', '/v', 'TongZip', '/f');
   await regQuiet('delete', 'HKCU\\Software\\TongZip\\Capabilities', '/f');
 }

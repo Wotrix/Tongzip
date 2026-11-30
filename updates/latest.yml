@@ -1,8 +1,8 @@
 version: 1.0.0
 files:
   - url: https://cnb.cool/NTZ-333/TongZip/-/releases/download/v1.0.0/TongZip-Setup-1.0.0.exe
-    sha512: suQV3kHwho2Q1JT0eFGI+uxbvC4MMW/on1g9sNw5UZra/cyq9t19JeCyOygnphQALjo5eTgFVwtI74Vfagrb4A==
-    size: 82290688
+    sha512: SoLT+ms5+OtCfc5Kx4Nb2R8gu26+rvALvLuTTk762ZBsYYwqXT7rtNtg9YIQnUKVoR5qqhlCBHK1ayZLE9shWA==
+    size: 84286377
 path: https://cnb.cool/NTZ-333/TongZip/-/releases/download/v1.0.0/TongZip-Setup-1.0.0.exe
-sha512: suQV3kHwho2Q1JT0eFGI+uxbvC4MMW/on1g9sNw5UZra/cyq9t19JeCyOygnphQALjo5eTgFVwtI74Vfagrb4A==
-releaseDate: '2026-11-30T14:55:32.390Z'
+sha512: SoLT+ms5+OtCfc5Kx4Nb2R8gu26+rvALvLuTTk762ZBsYYwqXT7rtNtg9YIQnUKVoR5qqhlCBHK1ayZLE9shWA==
+releaseDate: '2026-11-30T15:52:23.121Z'

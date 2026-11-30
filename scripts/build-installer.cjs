@@ -1,11 +1,11 @@
 /**
- * 构建最终安装包:NSIS 内层(真实安装逻辑)+ WinForms 外壳(品牌界面)。
+ * 构建最终安装包:NSIS 内层(真实安装逻辑)+ Inno Setup 外壳(安装界面/目录/系统集成)。
  *
  * 流程:
  *   1) vite build 出渲染层
  *   2) electron-builder 出 NSIS 内层包(快捷方式/目录页关闭,由外层接管)
  *   3) 把内层包移入 release/payload/ 作为载荷
- *   4) 用系统 csc.exe 编译外壳,把载荷与 logo 作为资源嵌入,输出同名 Setup
+ *   4) 用 Inno Setup 编译 TongZip.iss,把载荷嵌入并输出同名 Setup
  *   5) 重算 latest.yml 的 sha512/size(自动更新校验的是外层包)
  *   6) 删除 blockmap(外壳体积结构变化,差分包无意义)
  *
@@ -25,10 +25,8 @@ const SETUP_NAME = `TongZip-Setup-${VER}.exe`;
 const INNER = path.join(RELEASE, SETUP_NAME);
 const PAYLOAD = path.join(PAYLOAD_DIR, SETUP_NAME);
 const OUTER = path.join(RELEASE, SETUP_NAME);
-const CSC = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
-const INSTALLER_SRC = path.join(R, 'build', 'installer-ui', 'Installer.cs');
-const ICON = path.join(R, 'build', 'icon.ico');
-const LOGO = path.join(R, 'build', 'icon.png');
+const ISCC = 'C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe';
+const ISS = path.join(R, 'build', 'installer-ui', 'TongZip.iss');
 
 const skipBuild = process.argv.includes('--skip-build');
 const skipInner = process.argv.includes('--skip-inner');
@@ -70,16 +68,14 @@ if (!skipInner) {
   }
 }
 
-// 3) 编译外壳并覆盖同名 Setup
-if (!fs.existsSync(CSC)) throw new Error(`未找到 csc.exe:${CSC}(需要 .NET Framework 4.x)`);
-run('csc (installer shell)', CSC, [
-  '/nologo', '/target:winexe', '/platform:x64', '/optimize+',
-  `/out:${OUTER}`,
-  `/win32icon:${ICON}`,
-  `/resource:${PAYLOAD},tongzip-setup-payload.exe`,
-  `/resource:${LOGO},logo.png`,
-  '/r:System.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll',
-  INSTALLER_SRC,
+// 3) 用 Inno Setup 编译外壳并覆盖同名 Setup
+if (!fs.existsSync(ISCC)) throw new Error(`未找到 ISCC.exe:${ISCC}(需要 Inno Setup 6)`);
+run('ISCC (installer shell)', ISCC, [
+  `/DMyAppVersion=${VER}`,
+  `/DPayloadPath=${PAYLOAD}`,
+  `/DOutputDir=${RELEASE}`,
+  `/DOutputName=TongZip-Setup-${VER}`,
+  ISS,
 ]);
 if (!fs.existsSync(OUTER)) throw new Error('外壳编译产物缺失');
 console.log(`\nshell -> ${OUTER} (${fs.statSync(OUTER).size} bytes)`);
@@ -130,3 +126,4 @@ if (fs.existsSync(blockmap)) { fs.rmSync(blockmap); console.log('removed blockma
 console.log('\n=== 安装包构建完成 ===');
 console.log(`  ${OUTER}`);
 console.log(`  sha512 ${b64.slice(0, 24)}…  ${size} bytes`);
+

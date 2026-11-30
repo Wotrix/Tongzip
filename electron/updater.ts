@@ -127,6 +127,20 @@ export function initUpdater(getWindow: () => BrowserWindow | null): void {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.allowPrerelease = false;
+  /* Inno 安装器只认 /VERYSILENT；electron-updater 仍按 NSIS 习惯传 /S 或只传 --updated。
+     在 spawnLog 出口统一补成 /VERYSILENT，避免 Inno 为 /S 重启自身时被安装器互斥量挡住。 */
+  const originalSpawnLog = (autoUpdater as unknown as {
+    spawnLog: (cmd: string, args?: string[], env?: unknown, stdio?: unknown) => Promise<boolean>;
+  }).spawnLog.bind(autoUpdater);
+  (autoUpdater as unknown as {
+    spawnLog: (cmd: string, args?: string[], env?: unknown, stdio?: unknown) => Promise<boolean>;
+  }).spawnLog = (cmd, args = [], env, stdio) => {
+    const next = args.map((a) => (a === '/S' ? '/VERYSILENT' : a));
+    if (next.includes('--updated') && !next.includes('/VERYSILENT') && !next.includes('/SILENT')) {
+      next.unshift('/VERYSILENT');
+    }
+    return originalSpawnLog(cmd, next, env, stdio);
+  };
   /* 未签名阶段：跳过发布者签名校验（发布说明已披露 NotSigned）；签名接入后必须移除 */
   (autoUpdater as unknown as {
     verifyUpdateCodeSignature: (publisherName: string[], path: string) => Promise<string | null>;

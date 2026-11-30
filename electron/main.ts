@@ -13,7 +13,7 @@ import type {
   AppAbout, ArchiveFile, ArchiveFormat, ArchiveInfo, CompatWarning, CompressJob, ConflictChoice, ConflictRequest, DirectEditEvent, EngineInfo, EntryEdit, ExtractJob, ExtractStart, FileHashResult, FolderEntry, IpcResult, LaunchPayload, MiniPayload,
   PreviewPayload, ProgressEvent, ScanProgress, Settings, ShelfItem, ShellState, TxnRecoveryInfo, UpdateCheck,
 } from '../shared/types';
-import { ERR, isArchiveExt, tokenToFormat } from '../shared/types';
+import { ERR, ASSOC_EXTS, isArchiveExt, tokenToFormat } from '../shared/types';
 import {
   EngineError, cancelTask, checkCompatIssues, computeEntryHash, computeFileHash, configureGuard, configureTxnJournal, defaultOutputFor, detectEngine, extractConflicts, extractSingleToTemp,
   inferFormat, isArchivePath, listArchive, materializeInner, pauseTask, preflightCompress, assertZipPw, previewEntry, quickExtractDest, recoverStaleTransactions, replaceEntryInArchive,
@@ -23,7 +23,7 @@ import {
 import {
   backfillTaskPaths, clearTaskHistory, configureTaskHistory, flushTaskHistory, getTaskHistory, loadTaskHistory, observeTaskEvent, removeTaskHistory,
 } from './history';
-import { installShell, associationStatus, clearAssociation, registerDefaultAppCapabilities, setAssociation, shellStatus, uninstallShell } from './shell';
+import { installShell, associationStatus, clearAssociation, registerDefaultAppCapabilities, setAssociation, shellStatus, uninstallShell, unregisterDefaultAppCapabilities } from './shell';
 import { checkForUpdate, initUpdater, installUpdate, scheduleStartupCheck } from './updater';
 import {
   initPasswordBook, listEntries as pwList, findPassword as pwFind,
@@ -1270,11 +1270,41 @@ function gcTempDir(): void {
   }
 }
 
+/* 安装集成(无头):Inno 安装器在 payload 落盘后调用,按勾选写右键菜单/默认程序。
+ * 与卸载不同,这里必须使用真实 userData,设置才能被下一次 GUI 启动读到。 */
+if (isWin && process.argv.includes('--install-integration')) {
+  void app.whenReady().then(async () => {
+    const wantShell = process.argv.includes('--with-shell-menu');
+    const wantAssoc = process.argv.includes('--with-default-apps');
+    try {
+      if (wantShell) {
+        await installShell(store.raw.contextMenu);
+        store.set('shellIntegration', true);
+        store.set('shellMenuVersion', SHELL_MENU_VERSION);
+      } else {
+        await uninstallShell(true).catch(() => undefined);
+        store.set('shellIntegration', false);
+        store.set('shellMenuVersion', 0);
+      }
+      if (wantAssoc) {
+        await registerDefaultAppCapabilities();
+        for (const e of ASSOC_EXTS) {
+          try { await setAssociation(`.${e}`); } catch { /* UserChoice 锁定或系统专属格式,跳过 */ }
+        }
+      } else {
+        await unregisterDefaultAppCapabilities().catch(() => undefined);
+      }
+      await new Promise((r) => setTimeout(r, 700)); // 等 store 去抖落盘
+      app.exit(0);
+    } catch {
+      app.exit(1);
+    }
+  });
 /* 卸载清理(无头):NSIS 卸载器删文件前调用 `TongZip.exe --uninstall-shell`,仅撤销
  * TongZip 自写的 HKCU 注册项(shell 菜单/ProgID/DefaultIcon/默认应用登记),绝不触碰
  * UserChoice。RC-14 实测:不此举则卸载后残留数十个指向已删 exe 的死链(ISS-03)。
  * 独立实例改用临时 userData,避免与仍在运行的 GUI 抢 Chromium profile 锁。*/
-if (isWin && process.argv.includes('--uninstall-shell')) {
+} else if (isWin && process.argv.includes('--uninstall-shell')) {
   app.setPath('userData', path.join(os.tmpdir(), `tz-shell-cleanup-${process.pid}`));
   void app.whenReady().then(async () => {
     await Promise.race([
