@@ -1327,8 +1327,11 @@ if (isWin && process.argv.includes('--uninstall-shell')) {
     // 主窗关闭即退出(否则任务窗口残留会让 app 不退)
     win.on('closed', () => { win = null; app.quit(); });
     /* 升级后菜单结构变了(新增智能解压、压缩菜单加 AppliesTo 排除压缩包、直启命令):
-       按版本号只重写一次,不必让用户手动点「重新注册」 */
-    if (store.raw.shellIntegration && (store.raw.shellMenuVersion ?? 0) < SHELL_MENU_VERSION) {
+       按版本号只重写一次,不必让用户手动点「重新注册」。
+       重装/卸载器清理会删掉 HKCU 键但保留设置,因此还要探测实际注册状态,
+       否则版本号相等会被误判为「已注册」,右键菜单静默消失。 */
+    if (store.raw.shellIntegration
+      && ((store.raw.shellMenuVersion ?? 0) < SHELL_MENU_VERSION || !(await shellStatus()))) {
       void installShell(store.raw.contextMenu)
         .then(() => registerDefaultAppCapabilities()) // 顺带重建默认应用登记(格式清单可能变过)
         .then(() => store.set('shellMenuVersion', SHELL_MENU_VERSION))
